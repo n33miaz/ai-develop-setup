@@ -15,6 +15,7 @@ use std::{env, fs};
 use ads_contracts::{ManifestInstructionsV1, RecordUsageEventV1Role as Role};
 use ads_core::output_compaction::{Command, OutputCompactionPolicy, Refusal, Request, named_paths};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 
 const EVENT: &str = "PreToolUse";
 const SHELL_TOOL: &str = "Bash";
@@ -79,7 +80,7 @@ pub enum Unchanged {
     Policy,
     /// The instructions file, which lists the restricted folders, cannot be read or is invalid.
     Instructions,
-    /// The compactor is not an absolute path of a program that exists.
+    /// The compactor is not an absolute path of a program that exists, or not the scanned one.
     Compactor,
     /// The payload is not the documented one, or is too large.
     Input,
@@ -101,13 +102,17 @@ pub struct Settings {
     restricted_folders: Vec<String>,
     /// Already quoted for the shell.
     compactor: String,
+    program: PathBuf,
+    /// SHA-256, in hex, of the program the scan gate let in.
+    sha256: String,
 }
 
 impl Settings {
-    /// `--role`, `--policy`, `--instructions`, `--compactor` and one or more `--work-folder`,
-    /// each followed by its value. No option has a default: a missing one is refused.
+    /// `--role`, `--policy`, `--instructions`, `--compactor`, `--compactor-sha256` and one or
+    /// more `--work-folder`, each followed by its value. No option has a default: a missing one is refused.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Self, Unchanged> {
         let (mut role, mut policy, mut instructions, mut compactor) = (None, None, None, None);
+        let mut sha256 = None;
         let mut work_folders = Vec::new();
         let mut args = args.into_iter();
         while let Some(name) = args.next() {
@@ -117,6 +122,7 @@ impl Settings {
                 "--policy" => &mut policy,
                 "--instructions" => &mut instructions,
                 "--compactor" => &mut compactor,
+                "--compactor-sha256" => &mut sha256,
                 "--work-folder" => {
                     work_folders.push(value);
                     continue;
@@ -127,8 +133,8 @@ impl Settings {
                 return Err(Unchanged::Arguments);
             }
         }
-        let (Some(role), Some(policy), Some(instructions), Some(compactor)) =
-            (role, policy, instructions, compactor)
+        let (Some(role), Some(policy), Some(instructions), Some(compactor), Some(sha256)) =
+            (role, policy, instructions, compactor, sha256)
         else {
             return Err(Unchanged::Arguments);
         };
@@ -143,8 +149,17 @@ impl Settings {
             policy: policy.without_diffs(),
             work_folders,
             restricted_folders: restricted_folders(&instructions)?,
+            program: PathBuf::from(&compactor),
             compactor: quoted_program(&compactor).ok_or(Unchanged::Compactor)?,
+            sha256,
         })
+    }
+
+    /// The program may have been replaced since the setting was enabled, as by an update.
+    fn check_scanned(&self) -> Result<(), Unchanged> {
+        let found = file_sha256(&self.program).ok_or(Unchanged::Compactor)?;
+        let same = found.eq_ignore_ascii_case(&self.sha256);
+        same.then_some(()).ok_or(Unchanged::Compactor)
     }
 
     fn decide(&self, command: &str, cwd: &str, folders: &[&str]) -> Result<(), Unchanged> {
@@ -410,6 +425,7 @@ pub fn answer(input: &[u8], settings: &Settings) -> Result<String, Unchanged> {
     let work_folders: Vec<&str> = settings.work_folders.iter().map(String::as_str).collect();
     settings.decide(&command, &cwd, &work_folders)?;
     settings.check_resolved(&command, &cwd)?;
+    settings.check_scanned()?;
 
     // The tool replaces the whole input, so the other fields go back as they came.
     let mut updated = payload["tool_input"].clone();
@@ -426,8 +442,9 @@ pub(crate) fn read_text(path: &str) -> Option<String> {
     read_file(Path::new(path))
 }
 
-/// Only a regular file. The open one is asked, because the entry may change before it is opened.
-fn read_file(path: &Path) -> Option<String> {
+/// Only a regular file, with its size. The open one is asked, because the entry may change before
+/// it is opened.
+fn open_file(path: &Path) -> Option<(fs::File, u64)> {
     let mut options = fs::File::options();
     #[cfg(unix)]
     {
@@ -447,12 +464,35 @@ fn read_file(path: &Path) -> Option<String> {
     }
     let file = options.read(true).open(path).ok()?;
     let found = file.metadata().ok()?;
-    if !found.is_file() || found.len() > MAX_BYTES {
+    found.is_file().then_some((file, found.len()))
+}
+
+fn read_file(path: &Path) -> Option<String> {
+    let (file, size) = open_file(path)?;
+    if size > MAX_BYTES {
         return None;
     }
     let mut text = String::new();
     file.take(MAX_BYTES + 1).read_to_string(&mut text).ok()?;
     (text.len() as u64 <= MAX_BYTES).then_some(text)
+}
+
+/// SHA-256, in hex. One byte past the size is enough to tell a file that grows from the scanned one.
+fn file_sha256(path: &Path) -> Option<String> {
+    let (file, size) = open_file(path)?;
+    let mut file = file.take(size.saturating_add(1));
+    let mut hasher = Sha256::new();
+    let mut block = vec![0; 64 << 10];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&block[..read]),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    let digest = hasher.finalize();
+    Some(digest.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 pub(crate) fn restricted_folders(instructions: &str) -> Result<Vec<String>, Unchanged> {

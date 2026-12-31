@@ -70,8 +70,13 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
 | `--policy` | Arquivo completo no formato de [`output-compaction.toml`](../../../defaults/output-compaction.toml). |
 | `--instructions` | Arquivo completo no formato de [`instructions.toml`](../../../defaults/instructions.toml), de onde vêm as `restricted_paths`. |
 | `--compactor` | Programa que recebe o comando como argumentos (`'<programa>' git status`). |
+| `--compactor-sha256` | SHA-256 do compactador que passou pela varredura. |
 | `--work-folder` | Pasta de trabalho da sessão; repita para cada uma. |
 
+- **Só o binário varrido.** Antes de reescrever, o hook confere o SHA-256 do compactador. Se o
+  arquivo mudou (uma atualização, por exemplo), o comando roda como foi escrito; para voltar a
+  compactar, desfaça a opção e ligue de novo com o registro da nova varredura. Uma troca entre
+  essa conferência e a execução pelo shell não é detectada.
 - **Na dúvida, nada muda.** Opção, arquivo ou carga inválidos, outro evento ou outra
   ferramenta, carga ou arquivo acima de 1 MiB, compactador que não existe ou que o sistema
   não executa (no Windows, só `.exe`, `.com` ou script com `#!`): stdout vazio,
