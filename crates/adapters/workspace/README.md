@@ -5,7 +5,7 @@ Lista e lê, sem seguir link, o espaço de trabalho que a [varredura do grafo](.
 ## Comando `ads-graph-export`
 
 ```
-ads-graph-export <pasta> [--out <arquivo novo>] [--graph-policy <toml>] [--scan-policy <toml>] [--cli-profile <pasta absoluta>]...
+ads-graph-export <pasta> [--out <arquivo novo>] [--memory <pasta>] [--graph-policy <toml>] [--scan-policy <toml>] [--cli-profile <pasta absoluta>]...
 ```
 
 Escreve um documento [`record.graph.v1`](../../../contracts/README.md) na saída padrão. Os caminhos do documento são relativos à pasta. O que pode ser listado ou lido é decidido pelo núcleo: arquivos e pastas com nome de segredo, pastas de login dos CLIs de IA e links ficam de fora.
@@ -13,6 +13,7 @@ Escreve um documento [`record.graph.v1`](../../../contracts/README.md) na saída
 | Opção | Padrão | Efeito |
 |---|---|---|
 | `--out` | saída padrão | Grava num arquivo novo; um caminho que já existe é recusado. No Unix, só o dono lê o arquivo (modo `0600`); no Windows ele herda as permissões da pasta. |
+| `--memory` | nenhuma | Pasta de páginas de memória de agente: cada arquivo de texto vira um nó `memory`, com os links entre páginas (Markdown ou `[[nome]]`, pelo nome do arquivo ou pelo `name` do cabeçalho). Não pode conter a pasta do grafo nem estar dentro dela, e passa pela mesma guarda: memória dentro da pasta de um CLI de IA fica de fora. |
 | `--graph-policy` | [defaults/graph.toml](../../../defaults/graph.toml) | Tetos e pastas opacas. Substitui o arquivo padrão inteiro. |
 | `--scan-policy` | [defaults/graph-scan.toml](../../../defaults/graph-scan.toml) | Limites da varredura. Substitui o arquivo padrão inteiro. |
 | `--cli-profile` | nenhuma | Pasta de perfil de um CLI de IA, que fica de fora. Pode repetir. O comando não lê variáveis de ambiente para descobri-las. |
