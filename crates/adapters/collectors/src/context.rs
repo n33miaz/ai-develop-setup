@@ -40,7 +40,8 @@ pub(crate) fn used_tokens(window: &Value) -> Option<u64> {
                 total = total.checked_add(value.as_u64()?)?;
             }
         }
-        return Some(total);
+        // A request always has input, so zeros mean the CLI has no measurement yet.
+        return (total > 0).then_some(total);
     }
     let percentage = window.get("used_percentage")?.as_f64()?;
     let size = window.get("context_window_size")?.as_u64()?;

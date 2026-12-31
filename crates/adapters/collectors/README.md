@@ -6,7 +6,7 @@ Estado: só a medição de contexto e a linha de status abaixo; não há coleta 
 
 ## Medição de contexto
 
-`context::context_usage` lê o mesmo JSON de status e devolve os tokens usados e o tamanho da janela (`context_window_size`), para a [proposta de passagem do daemon](../../daemon/README.md#proposta-de-passagem-por-contexto). Sem um dos dois números não há medição. Como na linha de status, nenhum caminho do JSON é aberto.
+`context::context_usage` lê o mesmo JSON de status e devolve os tokens usados e o tamanho da janela (`context_window_size`), para a [proposta de passagem do daemon](../../daemon/README.md#proposta-de-passagem-por-contexto). Sem um dos dois números, ou com o objeto `current_usage` zerado, não há medição. Como na linha de status, nenhum caminho do JSON é aberto.
 
 ## Linha de status
 
@@ -18,7 +18,7 @@ O pacote do Windows leva o programa na raiz. Instalado, ele fica em `%LOCALAPPDA
 <modelo> | context 173k/250k | switch in 77k
 ```
 
-O uso vem, nesta ordem, de `context_window.current_usage` numérico; do objeto `current_usage` (`input_tokens` mais os dois campos de cache, sem a saída); ou de `used_percentage` × `context_window_size`. Em formato desconhecido não escreve nada. Usa só os números do JSON: não abre `transcript_path` nem outro arquivo, e não há limite em MB.
+O uso vem, nesta ordem, de `context_window.current_usage` numérico; do objeto `current_usage` (`input_tokens` mais os dois campos de cache, sem a saída); ou de `used_percentage` × `context_window_size`. Em formato desconhecido não escreve nada, nem com o objeto `current_usage` zerado, que o Claude Code envia depois de compactar a conversa e até a próxima resposta ([fonte](https://code.claude.com/docs/en/statusline#context-window-fields)). Usa só os números do JSON: não abre `transcript_path` nem outro arquivo, e não há limite em MB.
 
 Os limites vêm da política de orçamento de passagem, em [defaults/handoff-budget.toml](../../../defaults/handoff-budget.toml): a linha mostra o `switch_tokens` do papel escolhido. Papel sem `switch_tokens` (como `short`) mostra o contexto sobre o `warn_tokens` e não fala em troca. Nos demais papéis a linha não sinaliza a passagem do `warn_tokens`. O `mode` de `handoff.toml` não muda a linha.
 
@@ -33,4 +33,4 @@ A entrada tem dois limites. Tamanho (`max_input_bytes`, 1048576 bytes, sem opç�
 
 Papel padrão, idioma, os dois limites e textos ficam em [defaults/status-line.toml](../../../defaults/status-line.toml); os dois arquivos são embutidos na compilação. Esse papel também é o que os adaptadores gravam como `--role` no comando de cada ferramenta. O programa sai sempre com código 0 e nada escreve na saída de erro. Opção inválida, inclusive papel que a política não define, não gera linha: a entrada ainda é lida até o fim, no prazo padrão, para a ferramenta não encontrar o canal fechado. Se a política for inválida, não tiver o papel padrão ou der um limite abaixo de 1000 tokens, a linha fica vazia; `--budget-tokens` continua valendo.
 
-Ainda falta: gravar a configuração em cada ferramenta (com backup e desfazer) e conferir o comando em cada CLI.
+Ainda falta: gravar a configuração em cada ferramenta (com backup e desfazer) e conferir o comando em cada CLI. `tests/configured_command.rs` executa o comando padrão de cada ferramenta em `sh` e, onde houver `pwsh`, em PowerShell, com o JSON documentado do Claude Code; `cmd.exe` não é coberto.
