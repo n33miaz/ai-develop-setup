@@ -225,7 +225,9 @@ sessão um papel e a permissão de publicar (padrão `false`); quem a pede não 
 `status_line::enable` e `disable` acrescentam e desfazem a chave `statusLine` num texto de
 `settings.json` recebido; nenhum arquivo é aberto e o daemon ainda não as chama. O comando é
 `ads-status-line --role <papel>`, com os limites de
-[`handoff-budget.toml`](../../../defaults/handoff-budget.toml); as escolhas ficam em
+[`handoff-budget.toml`](../../../defaults/handoff-budget.toml). O papel é o de
+[`status-line.toml`](../../../defaults/status-line.toml), o mesmo das outras ferramentas; a chave
+`role` troca só o desta. As demais escolhas ficam em
 [`claude-status-line.toml`](../../../defaults/claude-status-line.toml). Só os limites em tokens
 aparecem na linha: o de tamanho da transcrição não. Formato e fonte em
 [tools.md](../../../docs/tools.md).

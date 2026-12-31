@@ -33,6 +33,7 @@ pub mod routing;
 pub mod settings_key;
 pub mod settings_key_toml;
 pub mod spend;
+pub mod status_line;
 mod timestamp;
 pub mod tool_launch;
 pub mod vault;

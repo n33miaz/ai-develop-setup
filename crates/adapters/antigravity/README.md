@@ -26,7 +26,7 @@ documentada que imponha somente leitura. `can_publish = true` é recusado.
 
 `status_line::enable` e `status_line::disable` acrescentam e desfazem a chave `statusLine` do `~/.gemini/antigravity-cli/settings.json` ([formato e fonte](../../../docs/tools.md#antigravity)). Recebem e devolvem texto: nada aqui abre, grava nem copia arquivo, e nada os chama ainda. A gravação, com cópia e confirmação, depende da [ADR 0041](../../../docs/adr/0041-status-line-settings-writes.md), que segue proposta.
 
-Só a chave `statusLine` muda. Uma chave com outro valor é recusada (`ForeignValue`), e desfazer só a retira enquanto o valor for o que foi gravado. O comando é o [`ads-status-line`](../collectors/README.md#linha-de-status), que mostra o mesmo limite de troca da política de orçamento de passagem (papel `interactive`, 250k tokens; sem limite em MB nesta ferramenta).
+Só a chave `statusLine` muda. Uma chave com outro valor é recusada (`ForeignValue`), e desfazer só a retira enquanto o valor for o que foi gravado. O comando é o [`ads-status-line`](../collectors/README.md#linha-de-status), que mostra o mesmo limite de troca da política de orçamento de passagem (papel `interactive` por padrão, 250k tokens; sem limite em MB nesta ferramenta).
 
 Padrões em [defaults/antigravity-status-line.toml](../../../defaults/antigravity-status-line.toml):
 
@@ -34,6 +34,7 @@ Padrões em [defaults/antigravity-status-line.toml](../../../defaults/antigravit
 |---|---|---|
 | `enabled` | `true` | `false` não acrescenta nada; desfazer continua valendo. |
 | `command` | `ads-status-line` | Comando gravado; precisa rodar em `sh -c` e `cmd /c`. O instalador não põe o programa no `PATH`. |
+| `role` | o de [status-line.toml](../../../defaults/status-line.toml), `interactive` | Papel do [orçamento de passagem](../../../defaults/handoff-budget.toml) cujos limites a linha mostra; vai no comando como `--role`. |
 | `stack_with_default` | `true` | Mantém a linha nativa acima; a ferramenta, sozinha, usa `false`. |
 
 ## Testes
