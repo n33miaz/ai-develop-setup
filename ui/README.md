@@ -321,6 +321,9 @@ HTTPS, incluindo o manifesto, os ícones e o service worker.
 
 - No PC, abra a interface em um navegador compatível e use **Instalar
   aplicativo** na barra de endereço ou no menu do navegador.
+- No Chrome e no Edge, o painel **Acesso remoto** também mostra o botão **Instalar
+  aplicativo** enquanto o navegador oferece a instalação. O botão some depois de usado e
+  volta quando o navegador faz uma nova oferta.
 - No Android, abra o endereço HTTPS no Chrome e use a opção para instalar ou
   adicionar à tela inicial. No iPhone, abra no Safari e toque em
   **Compartilhar** e **Adicionar à Tela de Início**.
