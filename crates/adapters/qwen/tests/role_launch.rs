@@ -345,3 +345,90 @@ fn headless_arguments_are_refused_with_or_without_a_role() {
         }
     }
 }
+
+#[test]
+fn headless_short_groups_and_camel_case_are_refused() {
+    for arg in ["-dp", "-yp=text", "-dpm", "--experimentalAcp"] {
+        let config = config(&format!("args = ['{arg}']"));
+        assert_eq!(open(&config), Err(LaunchError::Disabled), "{arg}");
+    }
+}
+
+#[test]
+fn a_positional_prompt_without_the_interactive_option_is_refused() {
+    for list in [
+        "'text'",
+        "'-'",
+        "'--', 'text'",
+        "'--debug', 'text'",
+        "'--debug', 'true', 'text'",
+        "'-c', 'text'",
+        "'--chatRecording', 'text'",
+        "'--no-chat-recording', 'text'",
+        "'--no-prompt-interactive', 'text'",
+        "'--model', 'name', 'text'",
+        "'--model=name', 'text'",
+        "'-dm', 'name', 'text'",
+        "'-m/opt/name', 'text'",
+        "'--max-tool-calls', '-1', 'text'",
+        "'--add-dir', '/a', '/b', '-d', 'text'",
+        "'mcp', 'list'",
+    ] {
+        let config = config(&format!("args = [{list}]"));
+        assert_eq!(open(&config), Err(LaunchError::Disabled), "{list}");
+    }
+}
+
+#[test]
+fn option_values_and_interactive_prompts_still_open() {
+    for list in [
+        "'-m', 'name', '-d'",
+        "'-m/opt/name'",
+        "'--model=/opt/name'",
+        "'--debug', 'false'",
+        "'--max-tool-calls', '-1'",
+        "'--add-dir', '/a', '/b'",
+        "'--add-dir=/a', '/b'",
+        "'-e', 'one', 'two'",
+        "'-i', 'text'",
+        "'-di', 'text'",
+        "'--prompt-interactive=text'",
+        "'--promptInteractive', 'text'",
+        "'-i', 'text', 'more'",
+        "'text', '-i'",
+        "'-i', '--debug', 'text'",
+        "'-i', '--', 'text'",
+    ] {
+        let config = config(&format!("args = [{list}]"));
+        assert!(open(&config).is_ok(), "{list}");
+    }
+}
+
+#[test]
+fn audit_takes_an_interactive_prompt_that_spells_a_subcommand() {
+    for list in [
+        "'-i', 'review'",
+        "'--prompt-interactive', 'serve'",
+        "'-i=mcp'",
+        "'-d', '-i', 'review the code', '-m', 'name'",
+    ] {
+        let config = config(&format!("role = 'audit'\nargs = [{list}]"));
+        assert!(open(&config).is_ok(), "{list}");
+    }
+}
+
+/// The tool runs an initial prompt that starts with a slash as a command, such as a mode change.
+#[test]
+fn audit_refuses_a_command_or_a_bare_word_beside_the_interactive_prompt() {
+    for list in [
+        "'-i', '/approval-mode yolo'",
+        "'-i=/approval-mode yolo'",
+        "'--prompt-interactive', ' /plan exit'",
+        "'-i', 'text', 'serve'",
+        "'-i', '--debug', 'serve'",
+        "'-i', '--yolo'",
+    ] {
+        let config = config(&format!("role = 'audit'\nargs = [{list}]"));
+        assert_eq!(open(&config), Err(LaunchError::RoleHookBypassed), "{list}");
+    }
+}
