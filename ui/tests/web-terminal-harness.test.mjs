@@ -308,14 +308,8 @@ test('the browser launch keeps the scratch fallback without a short socket path'
 
 // A launcher that fails a number of times, leaving a port file behind, before it works.
 async function launchFlakyBrowser(t, failures, env) {
-  const parent = join(root, '.test-tmp')
-  await mkdir(parent, { recursive: true })
-  const profile = await mkdtemp(join(parent, 'flaky-launch-'))
-  const devToolsPort = join(profile, 'DevToolsActivePort')
-  t.after(async () => {
-    await ignoreMissing(unlink(devToolsPort))
-    await rmdir(profile)
-  })
+  const fixture = await createScratchFixture()
+  t.after(() => removeScratchFixture(fixture))
   t.mock.method(console, 'warn', () => {})
   const server = createHttpServer((_request, response) => {
     const page = { type: 'page', webSocketDebuggerUrl: 'ws://127.0.0.1/devtools/page/test' }
@@ -326,7 +320,7 @@ async function launchFlakyBrowser(t, failures, env) {
   t.after(() => new Promise((done) => server.close(done)))
   const stalePorts = []
   let launches = 0
-  const start = () => {
+  const launcher = (devToolsPort) => () => {
     const launch = ++launches
     return {
       child: {},
@@ -338,7 +332,9 @@ async function launchFlakyBrowser(t, failures, env) {
       },
     }
   }
-  const result = startBrowser(start, { scratch: profile, profile, devToolsPort }, env)
+  const result = withTestDirectory(fixture, (paths) =>
+    startBrowser(launcher(paths.devToolsPort), paths, env),
+  )
   return { result, stalePorts, launches: () => launches }
 }
 
@@ -361,6 +357,64 @@ for (const [value, attempts] of [
     const { result, launches } = await launchFlakyBrowser(t, Infinity, env)
     await assert.rejects(result, { message: `launch ${attempts} failed` })
     assert.equal(launches(), attempts)
+  })
+}
+
+test('a launch retry continues when the port file vanishes before removal', async (t) => {
+  let vanished = 0
+  const mock = t.mock.method(fs, 'unlink', async (path) => {
+    // Another process removes the file between the lookup and this removal.
+    if (path.endsWith('DevToolsActivePort') && !vanished++) await unlinkFile(path)
+    return unlinkFile(path)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const { result, launches } = await launchFlakyBrowser(t, 1, {})
+  assert.equal(await result, 'ws://127.0.0.1/devtools/page/test')
+  assert.equal(launches(), 2)
+  assert.equal(vanished, 1)
+})
+
+for (const replacement of ['directory', 'link']) {
+  test(`a launch retry keeps the port of a profile replaced by a ${replacement}`, async (t) => {
+    const fixture = await createScratchFixture()
+    const profile = join(fixture, '.test-tmp', 'browser-profile')
+    const original = join(fixture, 'original-profile')
+    const other = replacement === 'link' ? join(fixture, 'other-profile') : profile
+    const port = join(other, 'DevToolsActivePort')
+    t.after(async () => {
+      await ignoreMissing(unlink(port))
+      if (replacement === 'link') await ignoreMissing(unlink(profile))
+      await ignoreMissing(rmdir(other))
+      await ignoreMissing(rmdir(original))
+      await removeScratchFixture(fixture)
+    })
+    t.mock.method(console, 'warn', () => {})
+    let launches = 0
+    const start = () => ({
+      child: {},
+      async waitForReady() {
+        if (++launches === 1) {
+          await fs.rename(profile, original)
+          await mkdir(other)
+          if (replacement === 'link') await fs.symlink(other, profile, 'junction')
+          await writeFile(port, 'other')
+        }
+        throw new Error(`launch ${launches} failed`)
+      },
+    })
+    const failure = await withTestDirectory(
+      fixture,
+      (paths) => startBrowser(start, paths, {}),
+      () => {},
+    ).catch((error) => error)
+    assert.deepEqual(await readdir(other), ['DevToolsActivePort'])
+    assert.equal(await readFile(port, 'utf8'), 'other')
+    assert.equal(failure.code, 'DIRECTORY_CHANGED')
+    assert.equal(launches, 1)
   })
 }
 
@@ -391,6 +445,7 @@ export const withTestDirectory = (_root, run) =>
     daemonConfig: file('daemon.toml'),
     inboxCounts: file('counts.json'),
     devToolsPort: file('DevToolsActivePort'),
+    clearDevToolsPort: async () => {},
   })
 `
 
@@ -453,6 +508,7 @@ test('the last failed browser launch reports its error output', async (t) => {
     scratch: join(root, '.test-tmp'),
     profile: join(root, '.test-tmp', 'absent-profile'),
     devToolsPort: join(root, '.test-tmp', 'absent-profile', 'DevToolsActivePort'),
+    clearDevToolsPort: async () => {},
   }
   let launches = 0
   await assert.rejects(
