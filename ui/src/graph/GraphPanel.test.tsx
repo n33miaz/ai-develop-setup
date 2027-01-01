@@ -91,6 +91,37 @@ describe('GraphPanel', () => {
     expect(frames.queue.size).toBe(0)
   })
 
+  it('highlights the hovered node and its neighbors until the pointer leaves', async () => {
+    const frames = stubFrames()
+    const context = { ...stubCanvas(), globalAlpha: 1 }
+    const alphas: number[] = []
+    context.fill.mockImplementation(() => alphas.push(context.globalAlpha))
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as never)
+    setup()
+    const node = (id: string) => ({ id, kind: 'task' })
+    choose(
+      JSON.stringify({
+        ...example,
+        nodes: [node('a'), node('b'), node('c')],
+        edges: [{ from: 0, to: 1, kind: 'link' }],
+      }),
+    )
+    const canvas = await screen.findByRole('img')
+    frames.run(5000)
+    const [x, y] = context.arc.mock.calls.at(-3) as [number, number]
+
+    alphas.length = 0
+    fireEvent.pointerMove(canvas, { clientX: x, clientY: y })
+    expect(alphas).toEqual([1, 1, 0.2])
+
+    alphas.length = 0
+    fireEvent.pointerMove(canvas, { clientX: x + 1, clientY: y })
+    expect(alphas).toEqual([])
+
+    fireEvent.pointerLeave(canvas)
+    expect(alphas).toEqual([1, 1, 1])
+  })
+
   it.each([
     ['text that is not JSON', 'nope'],
     ['a document outside the contract', JSON.stringify({ ...example, version: 2 })],
