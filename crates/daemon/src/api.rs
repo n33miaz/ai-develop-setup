@@ -229,6 +229,8 @@ pub struct ApiConfig {
     pub subscription_ids_per_stream: usize,
     pub close_retries: usize,
     pub close_retry_ms: u64,
+    /// Validity, in seconds, of the code `--pairing-code` shows; its argument overrides it.
+    pub pairing_code_seconds: u64,
     /// The ceiling, in bytes, of one `approval.list` response.
     pub approval_list_max_bytes: usize,
     /// Terminal size of the session a queue task runs in.
@@ -297,6 +299,7 @@ impl ApiConfig {
         if positive.iter().any(|n| *n == 0 || *n > 1_048_576)
             || self.max_write_bytes > 65536
             || self.max_message_bytes < 1024
+            || !crate::pairing::valid_seconds(self.pairing_code_seconds)
             || !(1_048_576..=MAX_APPROVAL_LIST_BYTES).contains(&self.approval_list_max_bytes)
             || [
                 self.accept_retry_ms,
