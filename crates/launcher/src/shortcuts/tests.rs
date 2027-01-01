@@ -314,7 +314,7 @@ fn a_failed_creation_keeps_the_replacement_under_way_only_while_the_shortcut_is_
     // What the creation does when it fails.
     let creation_fails = || {
         let journal = Locked::open(&folder, file).unwrap();
-        let detail = creation_failure(&journal, &link, "disk full");
+        let detail = creation_failure(&journal, &link, None, "disk full");
         journal
             .append(&step, Outcome::Failed, Some(&detail))
             .unwrap();
@@ -360,7 +360,7 @@ fn a_failed_creation_keeps_the_replacement_under_way_when_the_shortcut_cannot_be
     journal::append(&folder, file, &step, Outcome::Failed, Some(REPLACING)).unwrap();
 
     let journal = Locked::open(&folder, file).unwrap();
-    let detail = creation_failure(&journal, &link, "access denied");
+    let detail = creation_failure(&journal, &link, None, "access denied");
     journal
         .append(&step, Outcome::Failed, Some(&detail))
         .unwrap();

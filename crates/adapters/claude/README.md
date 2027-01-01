@@ -128,7 +128,8 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   o hook leia configuração nenhuma. Uma regra de permitir não cobre o compactador, que pede
   confirmação ou uma regra própria.
 - **Quando o comando falha.** Um `git log` que falha por si mesmo roda duas vezes, e o erro
-  aparece duas vezes; os comandos da lista só leem.
+  aparece duas vezes. O compactador também pode falhar depois de rodar o comando; por isso o
+  núcleo só aceita comandos que podem ser repetidos, e `git log --output=arquivo` fica como está.
 - **Limites.** A conferência descreve a árvore no momento da resposta: um processo que muda a
   árvore enquanto o comando roda fica fora dela. Da configuração do `git`, só a do repositório é
   lida; a global não é. As regras de permissão sobre o comando reescrito seguem a documentação

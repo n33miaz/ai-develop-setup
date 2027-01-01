@@ -46,6 +46,7 @@ fn every_integration_states_its_telemetry_before_enabling() {
         assert_eq!(
             decide(&registry, &request(&item.id, &disclosures)),
             Decision::Enable {
+                version: "1.0.0".into(),
                 disclosures: disclosures.clone(),
                 env: item.telemetry_off_env.clone()
             }

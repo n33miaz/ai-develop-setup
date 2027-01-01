@@ -2,8 +2,8 @@ use std::{cell::RefCell, collections::BTreeMap};
 
 use ads_core::gate::AbsPath;
 use ads_core::graph::scan::{
-    DEFAULT_SCAN_POLICY, Listed, ListedKind, Listing, MemoryStore, Place, Scan, ScanPolicy, Tree,
-    scan, scan_with_memory,
+    DEFAULT_SCAN_POLICY, Listed, ListedKind, Listing, MemoryStore, Place, QueueTasks, Scan,
+    ScanPolicy, Tree, scan, scan_with_memory, scan_with_tasks,
 };
 use ads_core::graph::{DEFAULT_POLICY, Edge, EdgeKind, GraphPolicy, LinkKind, NodeKind};
 
@@ -722,4 +722,57 @@ fn memory_pages_follow_the_secret_rules_but_not_the_opaque_folders() {
     assert_eq!(result.graph.nodes.len(), 1);
     assert_eq!(result.graph.nodes[0].kind, NodeKind::Memory);
     assert_eq!(result.skipped.secrets, 1);
+}
+
+#[test]
+fn adds_queue_tasks_dated_by_creation_with_the_citations_of_their_titles() {
+    let tree = Fake {
+        files: BTreeMap::from([("docs/plan.md", "text")]),
+        ..Fake::default()
+    };
+    let root = abs("/work");
+    let place = Place {
+        root: &root,
+        cli_profiles: &[],
+    };
+    let task = |id: &str, title: serde_json::Value| {
+        serde_json::json!({
+            "version": 3,
+            "id": id,
+            "queue_id": "queue-01",
+            "origin": { "kind": "manual", "request_id": id },
+            "title": title,
+            "workspace_alias": "docs",
+            "tool": null,
+            "state": "queued",
+            "attempts": 0,
+            "attempt_limit": 1,
+            "created_at": "1970-01-02T00:00:00Z",
+            "updated_at": "1970-01-03T00:00:00Z"
+        })
+    };
+    let records = serde_json::json!([
+        task("task-01", "Review `docs/plan.md` and owner/repo#7".into()),
+        task("task-02", serde_json::Value::Null),
+    ]);
+    let tasks = QueueTasks::from_json(&records.to_string()).expect("records");
+    let policy = GraphPolicy::from_toml(DEFAULT_POLICY).expect("policy");
+    let rules = ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).expect("rules");
+    let result = scan_with_tasks(&policy, &rules, place, &tree, None, &tasks);
+
+    let nodes = &result.graph.nodes;
+    let found: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Task)
+        .map(|node| (node.id.as_str(), node.date, node.source_path.is_none()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("task-01", Some(86_400), true),
+            ("task-02", Some(86_400), true)
+        ]
+    );
+    assert!(has(&result, "task-01", "docs/plan.md", LinkKind::Path));
+    assert!(has(&result, "task-01", "owner/repo#7", LinkKind::Github));
 }

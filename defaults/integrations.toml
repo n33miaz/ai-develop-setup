@@ -1,7 +1,9 @@
 # Integrações opcionais de terceiros. Todas desligadas por padrão; nada é baixado, instalado ou executado
 # por este arquivo. Ligar exige versão fixada (pinned_version), varredura aprovada nessa mesma versão e
 # conferência manual, também nessa versão, dos hooks e binários que o scanner não lê.
-# pinned_version vazio = ainda não fixada: a integração não pode ser ligada.
+# pinned_version vazio = ainda não fixada: a integração não pode ser ligada. Preenchida, é uma versão
+# exata (1.2.3 ou 1.2.3-beta.1, sem "v"); faixa, tag ou "latest" é recusada na leitura.
+# Trocar a versão fixada invalida a aprovação de quem já ligou: a nova passa por tudo outra vez.
 # Perfil que trabalha em pasta restrita (restricted_paths das instruções) nunca liga uma integração.
 
 # Diferenciar maiúsculas ao comparar as pastas com as restritas; false recusa mais.

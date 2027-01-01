@@ -173,10 +173,12 @@ No Linux, ajuste o caminho para a instalação do Chromium.
 export CHROMIUM_BIN=/usr/bin/chromium
 ```
 
-Se o navegador não abrir o DevTools, o teste o encerra e tenta de novo, até 3
-vezes no total; a falha da última tentativa mostra o fim da saída de erro dele.
+Se o navegador não abrir o DevTools ou não responder com a página, o teste o
+encerra e tenta de novo, até 3 vezes no total; se ele não abrir o DevTools na
+última tentativa, a falha mostra o fim da saída de erro dele.
 `BROWSER_LAUNCH_ATTEMPTS` troca o total por outro inteiro positivo; vazio ou
-inválido, vale o padrão.
+inválido, vale o padrão. Um processo de teste que não sai em 5 segundos é forçado;
+se não sair em mais 5, o teste falha sem abrir outro navegador.
 
 No mesmo terminal, entre em `ui/`, instale as dependências com Node.js 24 ou
 superior e execute o teste.
@@ -193,9 +195,11 @@ um só, `.test-tmp/browser-profile`, reaproveitado entre execuções para que ca
 não deixe um perfil novo no disco. Antes de usá-lo, o teste confere que é uma pasta
 real, não um link nem uma junção, e apaga o `DevToolsActivePort` deixado antes. Se
 não for uma pasta real, o teste para sem tocar no destino; mova o item para outro
-lugar e rode de novo. O teste não limita o tamanho do perfil em bytes: o cache
-pertence ao navegador e pode crescer entre execuções. Para recomeçar, com nenhum
-teste rodando, mova a pasta para outro lugar.
+lugar e rode de novo. Antes de repetir a abertura do navegador, o teste confere que
+a pasta ainda é a mesma; se foi trocada, para sem apagar nada nela. O teste não
+limita o tamanho do perfil em bytes: o cache pertence ao navegador e pode crescer
+entre execuções. Para recomeçar, com nenhum teste rodando, mova a pasta para outro
+lugar.
 
 Só uma execução por vez usa o perfil. Enquanto roda, o teste mantém o arquivo
 `.test-tmp/browser-profile.lock`, com o número do processo, e uma segunda execução

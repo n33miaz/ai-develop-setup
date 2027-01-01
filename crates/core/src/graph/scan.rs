@@ -7,6 +7,7 @@ use std::{
     ops::Range,
 };
 
+use ads_contracts::RecordQueueTaskV3;
 use serde::{Deserialize, Deserializer, de};
 
 use super::{
@@ -15,6 +16,7 @@ use super::{
 };
 use crate::cli_login::{is_config_dir, is_credential_file};
 use crate::gate::AbsPath;
+use crate::timestamp::epoch_seconds;
 
 pub const DEFAULT_SCAN_POLICY: &str = include_str!("../../../../defaults/graph-scan.toml");
 
@@ -216,6 +218,23 @@ impl Citations {
         })
     }
 
+    fn references(&self) -> Vec<Reference<'_>> {
+        self.kept
+            .iter()
+            .map(|(kind, cited)| Reference {
+                kind: *kind,
+                target: match cited {
+                    Cited::File(path) => Target::File(path),
+                    Cited::Name(name) => Target::FileName(name),
+                    Cited::Github(id) => Target::Github(id),
+                    Cited::Memory(path) => Target::Memory(path),
+                    // A name no single page has is not a path: it stays unresolved.
+                    Cited::Wiki(_) => Target::Memory(""),
+                },
+            })
+            .collect()
+    }
+
     fn add(&mut self, cited: Option<(LinkKind, Cited)>) {
         if self.kept.len() < self.limit {
             self.kept.extend(cited);
@@ -262,6 +281,35 @@ pub fn scan_with_memory(
     tree: &dyn Tree,
     memory: Option<MemoryStore<'_>>,
 ) -> Scan {
+    scan_with_tasks(policy, rules, place, tree, memory, &QueueTasks::default())
+}
+
+/// A list of `record.queue-task.v3`, as the scan takes it.
+#[derive(Debug, Default)]
+pub struct QueueTasks(Vec<RecordQueueTaskV3>);
+
+impl QueueTasks {
+    /// The error has only the position: its full message may quote a private title.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map(Self).map_err(|error| {
+            let (line, column) = (error.line(), error.column());
+            format!("not a list of queue task records, at line {line} column {column}")
+        })
+    }
+}
+
+/// [`scan_with_memory`] plus the tasks of the queue, which come after the pages
+/// under the node limit. A task is dated by its creation; its title is read for
+/// citations, as text at the workspace root, and does not go into the graph.
+pub fn scan_with_tasks(
+    policy: &GraphPolicy,
+    rules: &ScanPolicy,
+    place: Place<'_>,
+    tree: &dyn Tree,
+    memory: Option<MemoryStore<'_>>,
+    tasks: &QueueTasks,
+) -> Scan {
+    let tasks = &tasks.0;
     let mut skipped = Skipped::default();
     let found = walk(policy, rules, place, tree, Content::Workspace, &mut skipped);
     let mut pages = memory.map_or_else(Vec::new, |store| {
@@ -281,28 +329,21 @@ pub fn scan_with_memory(
         !file.is_folder && rules.is_text(name)
     });
     point_at_pages(&mut pages);
+    let titles: Vec<Citations> = tasks
+        .iter()
+        .map(|task| {
+            let title = task.title.as_ref().map_or("", |title| title.as_str());
+            let limit = policy.limits.max_references_per_entry;
+            citations("", title, limit, Content::Workspace)
+        })
+        .collect();
     let references: Vec<Vec<Reference<'_>>> = found
         .iter()
         .chain(&pages)
-        .map(|file| {
-            file.cited
-                .kept
-                .iter()
-                .map(|(kind, cited)| Reference {
-                    kind: *kind,
-                    target: match cited {
-                        Cited::File(path) => Target::File(path),
-                        Cited::Name(name) => Target::FileName(name),
-                        Cited::Github(id) => Target::Github(id),
-                        Cited::Memory(path) => Target::Memory(path),
-                        // A name no single page has is not a path: it stays unresolved.
-                        Cited::Wiki(_) => Target::Memory(""),
-                    },
-                })
-                .collect()
-        })
+        .map(|file| file.cited.references())
+        .chain(titles.iter().map(Citations::references))
         .collect();
-    let entries: Vec<Entry<'_>> = found
+    let mut entries: Vec<Entry<'_>> = found
         .iter()
         .chain(&pages)
         .zip(&references)
@@ -321,12 +362,28 @@ pub fn scan_with_memory(
             references,
         })
         .collect();
+    let task_references = &references[entries.len()..];
+    entries.extend(
+        tasks
+            .iter()
+            .zip(task_references)
+            .map(|(task, references)| Entry {
+                source: Source::Task {
+                    id: task.id.as_str(),
+                    path: None,
+                },
+                date: epoch_seconds(task.created_at.as_str()),
+                size: None,
+                references,
+            }),
+    );
+    let over = found.iter().chain(&pages).map(|file| &file.cited);
     Scan {
         graph: build_counted(
             policy,
             entries
                 .iter()
-                .zip(found.iter().chain(&pages).map(|file| file.cited.over)),
+                .zip(over.chain(&titles).map(|cited| cited.over)),
         ),
         skipped,
     }
