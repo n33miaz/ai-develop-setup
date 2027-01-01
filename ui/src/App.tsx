@@ -20,14 +20,13 @@ import {
   type HarnessCatalog,
 } from './api'
 
-import { INVALID_PARAMS, METHOD_NOT_FOUND } from './api/contracts'
+import { INVALID_PARAMS } from './api/contracts'
 import { readOnlyRemoteClient } from './api/remoteReadOnly'
 
 import styles from './App.module.css'
 import { ConnectionStatus } from './components/ConnectionStatus'
 import { OfflineNotice } from './components/OfflineNotice'
-import { CommandRefusal, queueApprovals } from './api/queueApprovals'
-import { usageApi } from './api/usage'
+import { queueApprovals } from './api/queueApprovals'
 import { QueuePanel } from './components/QueuePanel'
 import { RemoteAccessPanel } from './components/RemoteAccessPanel'
 import { GraphPanel } from './graph/GraphPanel'
@@ -36,8 +35,8 @@ import panel from './components/Panel.module.css'
 import { ignoreHeldPress } from './components/usePanelRequest'
 import { InboxCounts } from './components/InboxCounts/InboxCounts'
 import { useInboxCounts } from './components/InboxCounts/useInboxCounts'
-import { UsagePanel, type UsageQueryState } from './components/UsagePanel/UsagePanel'
-import { servedUsage } from './components/UsagePanel/served'
+import { UsagePanel } from './components/UsagePanel/UsagePanel'
+import { useUsageQuery } from './components/UsagePanel/useUsageQuery'
 import { DEFAULT_LEAVE_KEY } from './components/Terminal/leaveKey'
 import { useT, type MessageKey, type Translate } from './i18n'
 import { sessionsFrom, tasksFrom, type SessionStatus, type SessionView } from './model/views'
@@ -175,7 +174,6 @@ export function App({
   const sidebarId = useId()
   const { connection, generation, catalog } = useCoreConnection(client, live)
   const controls = useMemo(() => queueApprovals(client), [client])
-  const usage = useMemo(() => usageApi(client), [client])
   const { preference, cycle } = useTheme()
   const menuButtonRef = useRef<HTMLButtonElement>(null)
   // Antes de esconder o menu: um elemento focado que recebe `hidden` perde o foco na hora.
@@ -303,45 +301,7 @@ export function App({
 
   const inboxCounts = useInboxCounts(client, live, connection, generation, inboxRefreshMs)
 
-  const [usageOpened, setUsageOpened] = useState(0)
-  const [usageAnswer, setUsageAnswer] = useState<{
-    generation: number
-    opened: number
-    value: ReturnType<typeof servedUsage> | 'failed' | 'unavailable'
-  } | null>(null)
-  useEffect(() => {
-    if (!live || connection !== 'connected' || usageOpened === 0) return
-    let current = true
-    const answer = (value: NonNullable<typeof usageAnswer>['value']) => {
-      if (current) setUsageAnswer({ generation, opened: usageOpened, value })
-    }
-    usage.get().then(
-      (result) => {
-        answer(servedUsage(result))
-      },
-      (error: unknown) => {
-        const unsupported = error instanceof CommandRefusal && error.code === METHOD_NOT_FOUND
-        answer(unsupported ? 'unavailable' : 'failed')
-      },
-    )
-    return () => {
-      current = false
-    }
-  }, [usage, live, connection, generation, usageOpened])
-  const currentUsage =
-    live && connection === 'connected' && usageAnswer?.generation === generation
-      ? usageAnswer
-      : null
-  // Ao reabrir, os valores anteriores ficam à vista enquanto a nova consulta corre.
-  const liveUsage = typeof currentUsage?.value === 'object' ? currentUsage.value : null
-  const usageState: UsageQueryState =
-    connection !== 'connected' && connection !== 'connecting'
-      ? 'failed'
-      : currentUsage?.opened !== usageOpened
-        ? 'loading'
-        : typeof currentUsage.value === 'string'
-          ? currentUsage.value
-          : 'ready'
+  const usage = useUsageQuery(client, live, connection, generation)
 
   const listed = typeof catalog === 'object' ? catalog : null
   const unavailableWorkdirs = listed?.missing_workdir_aliases
@@ -627,12 +587,10 @@ export function App({
       <UpdateNotice className={styles.notice} />
       <InboxCounts counts={live ? inboxCounts : (sample?.sampleInbox ?? null)} />
       <UsagePanel
-        tools={live ? (liveUsage?.tools ?? null) : (sample?.sampleUsage ?? null)}
-        budget={live ? (liveUsage?.budget ?? null) : null}
-        state={live ? usageState : 'ready'}
-        onOpen={() => {
-          setUsageOpened((count) => count + 1)
-        }}
+        tools={live ? (usage.served?.tools ?? null) : (sample?.sampleUsage ?? null)}
+        budget={live ? (usage.served?.budget ?? null) : null}
+        state={live ? usage.state : 'ready'}
+        onOpen={usage.open}
       />
       {live && connection === 'connected' && (
         <QueueAndApprovals
