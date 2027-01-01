@@ -78,6 +78,30 @@ jobs:
             grep -q "test result: ok. 2 passed" lock.log
           done
 
+  shell-check:
+    name: shell-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Instalar a versão fixada em rust-toolchain.toml
+        run: rustup toolchain install
+      - name: Compilar os testes do leitor de comandos
+        run: cargo test --locked -p ads-core --test role_check_shell --no-run
+      # O binário inteiro roda junto: a falha do teste com dash apareceu com outros testes criando processos.
+      - name: Repetir os testes com o shell real 50 vezes
+        shell: bash
+        run: |
+          # Sem dash o teste passa sem rodar nada.
+          command -v dash
+          for attempt in $(seq 50); do
+            echo "attempt $attempt"
+            cargo test --locked -p ads-core --test role_check_shell | tee shell.log
+            grep -q "test real_shells::dash_runs_nothing_unreported \.\.\. ok" shell.log
+          done
+
   codeql:
     name: codeql (${{ matrix.language }})
     runs-on: ubuntu-latest
