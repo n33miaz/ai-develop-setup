@@ -11,6 +11,7 @@ pub mod open;
 pub mod queue;
 mod snapshot;
 pub mod wal;
+pub mod worker;
 pub use config::{StorageConfig, VerifyOnAppend};
 pub use error::StorageError;
 pub use log::{
@@ -23,6 +24,8 @@ pub use open::AuditStore;
 mod event_log_tests;
 #[cfg(test)]
 mod queue_tests;
+#[cfg(test)]
+mod worker_tests;
 
 /// Package name as declared in the manifest.
 pub const fn crate_name() -> &'static str {

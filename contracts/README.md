@@ -125,7 +125,7 @@ O `stream` de um evento é `<família>/<id>`, e o `<id>` é o da entidade que o 
 | `effects` | `action_id` |
 | `closure` | `action_id` |
 
-`host` e `usage` ficam fora da regra: o stream deles agrupa por máquina ou por tarefa, e nem todo evento dessas famílias leva esse identificador em `data`.
+`host` e `usage` ficam fora da regra: o stream deles agrupa por máquina ou por tarefa, e nem todo evento dessas famílias leva esse identificador em `data`. `worker` também: há um stream só, `worker/registry`, que o próprio Schema fixa.
 
 ## Passagem entre sessões
 
@@ -520,6 +520,13 @@ Os comandos estendem `urn:ads:command:request:1` com `allOf`, fixam `method` e f
 | `urn:ads:event:queue.created:2` | A fila foi criada parada com a política inicial completa. |
 | `urn:ads:event:queue.enabled:1` | O dono ligou a fila. |
 | `urn:ads:event:queue.stopped:1` | A fila parou, pelo dono ou pelo daemon, com o motivo. |
+
+### Eventos do trabalhador
+
+| URN | Significado |
+|---|---|
+| `urn:ads:event:worker.enrolled:1` | O dono inscreveu um segundo computador como trabalhador, com a chave pública de assinatura, as filas, os apelidos, as ferramentas e o limite próprio de concessões, ou `null` para o da política ([ADR 0038](../docs/adr/0038-worker-role-for-a-second-machine.md)). |
+| `urn:ads:event:worker.revoked:1` | O dono revogou o trabalhador. É definitivo: nem o identificador nem a chave voltam a ser inscritos. |
 
 ### Eventos de aprovação
 

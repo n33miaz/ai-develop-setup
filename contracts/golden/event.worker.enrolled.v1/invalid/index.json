@@ -1,0 +1,52 @@
+{
+  "01-remote-channel.json": {
+    "rule": "Só a interface local da máquina principal registra este evento.",
+    "keyword": "const",
+    "instancePath": "/data/via"
+  },
+  "02-daemon-actor.json": {
+    "rule": "O autor é um aparelho do dono, nunca o daemon nem um agente.",
+    "keyword": "const",
+    "instancePath": "/actor/kind"
+  },
+  "03-other-stream.json": {
+    "rule": "Há um só registro de trabalhadores por máquina principal.",
+    "keyword": "const",
+    "instancePath": "/stream"
+  },
+  "04-extra-data.json": {
+    "rule": "Os dados do evento são fechados.",
+    "keyword": "additionalProperties",
+    "instancePath": "/data"
+  },
+  "05-key-not-canonical.json": {
+    "rule": "A chave tem uma só escrita em base64, para não ser inscrita duas vezes.",
+    "keyword": "pattern",
+    "instancePath": "/data/signing_key"
+  },
+  "06-missing-key.json": {
+    "rule": "Sem chave pública não há como conferir a assinatura.",
+    "keyword": "required",
+    "instancePath": "/data"
+  },
+  "07-no-queues.json": {
+    "rule": "A inscrição nomeia ao menos uma fila.",
+    "keyword": "minItems",
+    "instancePath": "/data/queues"
+  },
+  "08-repeated-tool.json": {
+    "rule": "Nenhuma ferramenta se repete.",
+    "keyword": "uniqueItems",
+    "instancePath": "/data/tools"
+  },
+  "09-alias-is-a-path.json": {
+    "rule": "A inscrição leva o apelido, nunca o caminho.",
+    "keyword": "pattern",
+    "instancePath": "/data/workspace_aliases/0"
+  },
+  "10-zero-leases.json": {
+    "rule": "O limite próprio de concessões é de ao menos uma.",
+    "keyword": "minimum",
+    "instancePath": "/data/max_leases"
+  }
+}

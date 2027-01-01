@@ -152,6 +152,8 @@ pub mod event_task_failed_v1;
 pub mod event_task_started_v1;
 pub mod event_usage_reconciled_v1;
 pub mod event_usage_recorded_v1;
+pub mod event_worker_enrolled_v1;
+pub mod event_worker_revoked_v1;
 pub mod manifest_instructions_v1;
 pub mod manifest_package_v1;
 pub mod record_action_effects_v1;
@@ -330,6 +332,8 @@ pub use event_task_failed_v1::*;
 pub use event_task_started_v1::*;
 pub use event_usage_reconciled_v1::*;
 pub use event_usage_recorded_v1::*;
+pub use event_worker_enrolled_v1::*;
+pub use event_worker_revoked_v1::*;
 pub use manifest_instructions_v1::*;
 pub use manifest_package_v1::*;
 pub use record_action_effects_v1::*;
@@ -817,6 +821,11 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ),
     ("event.usage.recorded.v1", "urn:ads:event:usage.recorded:1"),
     (
+        "event.worker.enrolled.v1",
+        "urn:ads:event:worker.enrolled:1",
+    ),
+    ("event.worker.revoked.v1", "urn:ads:event:worker.revoked:1"),
+    (
         "manifest.instructions.v1",
         "urn:ads:manifest:instructions:1",
     ),
@@ -909,6 +918,7 @@ pub const PATTERNS: &[&str] = &[
     r"^[0-9a-f]{64}$",
     r"^[A-Z]:\\([^\\]*\\)*([Cc][Oo][Nn]|[Pp][Rr][Nn]|[Aa][Uu][Xx]|[Nn][Uu][Ll]|([Cc][Oo][Mm]|[Ll][Pp][Tt])[0-9\x{00b9}\x{00b2}\x{00b3}])[ \x{00a0}\x{1680}\x{2000}-\x{200a}\x{2028}\x{2029}\x{202f}\x{205f}\x{3000}]*(\.[^\\]*)?(\\|$)",
     r"^[A-Z]:\\([^\\]*\\)*[^\\]*~[0-9]+(\.|\\|$)",
+    r"^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$",
     r"^[A-Za-z0-9+/]{43}=$",
     r"^[A-Za-z0-9._-][A-Za-z0-9._/-]*$",
     r"^[A-Za-z0-9][A-Za-z0-9._-]*\.md$",
@@ -1218,6 +1228,8 @@ pub fn reencode(id: &str, value: Value) -> Option<Result<Value, serde_json::Erro
         "urn:ads:event:task.started:1" => support::reencode::<EventTaskStartedV1>(value),
         "urn:ads:event:usage.reconciled:1" => support::reencode::<EventUsageReconciledV1>(value),
         "urn:ads:event:usage.recorded:1" => support::reencode::<EventUsageRecordedV1>(value),
+        "urn:ads:event:worker.enrolled:1" => support::reencode::<EventWorkerEnrolledV1>(value),
+        "urn:ads:event:worker.revoked:1" => support::reencode::<EventWorkerRevokedV1>(value),
         "urn:ads:manifest:instructions:1" => support::reencode::<ManifestInstructionsV1>(value),
         "urn:ads:manifest:package:1" => support::reencode::<ManifestPackageV1>(value),
         "urn:ads:record:action-effects:1" => support::reencode::<RecordActionEffectsV1>(value),

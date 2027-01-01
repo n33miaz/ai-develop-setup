@@ -13,12 +13,12 @@ use std::{
 };
 
 /// A database folder inside the repository's `.test-tmp`, removed file by file on drop.
-struct Fixture {
+pub(crate) struct Fixture {
     dir: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-tmp");
         std::fs::create_dir_all(&root).unwrap();
@@ -38,7 +38,7 @@ impl Fixture {
         }
     }
 
-    fn db(&self) -> PathBuf {
+    pub(crate) fn db(&self) -> PathBuf {
         self.dir.join("audit.db")
     }
 }
@@ -57,7 +57,11 @@ impl Drop for Fixture {
     }
 }
 
-fn open(path: &Path, anchor: &MemoryAnchor, config: &str) -> Result<EventLog, StorageError> {
+pub(crate) fn open(
+    path: &Path,
+    anchor: &MemoryAnchor,
+    config: &str,
+) -> Result<EventLog, StorageError> {
     EventLog::open(
         path,
         &StorageConfig::from_toml_str(config).unwrap(),

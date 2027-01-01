@@ -155,6 +155,7 @@ fn gate_ids(
         return Err(StorageError::InvalidEvent);
     }
     crate::queue::check_binding(type_family, stream_family, entity, data)?;
+    crate::worker::check_binding(type_family, stream)?;
     let id = |name: &str| match data.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) if CommonIdV1::new(text.as_str()).is_ok() => {
@@ -906,7 +907,8 @@ impl EventLog {
     /// `Constraint`: the database refused the row (repeated `id`, or a trigger);
     /// do not retry unchanged. `InvalidEvent`: `type` or stream family over its
     /// bound, a gate event whose `action_id`/`approval_id` disagree with its
-    /// stream, or a queue event outside `queue/<data.queue_id>` (and back).
+    /// stream, a queue event outside `queue/<data.queue_id>` (and back), or a
+    /// worker event outside `worker/registry` (and back).
     /// `QueueFull`: the queue stream already holds `queue_max_events` events
     /// (one `queue.stopped:1` still enters); raise `queue_max_events` and reopen,
     /// or create another queue. `Full`: the disk is full; free space and retry.
