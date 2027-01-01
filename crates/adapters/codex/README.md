@@ -13,6 +13,13 @@ O adaptador seleciona a tabela `[tools.codex]`. A leitura das camadas, a
 validação e a preparação da sessão seguem a
 [política de abertura do núcleo](../../core/README.md#abertura-de-ferramentas).
 
+`open_with_role` aplica `--sandbox read-only` a sessões `audit` e recusa opções
+configuradas que possam substituir esse limite. Os papéis `worker`,
+`coordinator` e `one_off` falham fechado com `LaunchError::RoleHookMissing`,
+pois o adaptador não tem como impor as regras deles. `can_publish = true` é
+recusado, pois a abertura não pode elevar permissões com segurança. Sem `role`,
+os argumentos configurados não mudam. `open_params` segue as mesmas regras.
+
 ## Captura de eventos
 
 `parse(bytes, hora)` transforma a carga de um gancho da ferramenta no

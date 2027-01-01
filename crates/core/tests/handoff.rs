@@ -9,12 +9,17 @@ use ads_core::handoff::{
     Consent, ConsentError, ContextUsage, DEFAULT_POLICY, Decision, HandoffPolicy, verify_consent,
 };
 use ads_core::handoff_chain::{
-    AppendError, ChainError, append_handoff, next_session_name, validate_chain,
+    AppendError, ChainError, append_handoff, next_session_name, session_position, validate_chain,
 };
+use ads_core::handoff_check::FileAccess;
+use ads_core::handoff_proposal::{CheckedDocument, SessionState, account_switch};
 use serde_json::json;
+use state_document::state_document;
 
 #[path = "common/instant.rs"]
 mod instant;
+#[path = "common/state_document.rs"]
+mod state_document;
 
 fn usage(used: u64) -> Option<ContextUsage> {
     Some(ContextUsage {
@@ -327,6 +332,61 @@ fn accept_account_switch(device: &str) -> EventSessionHandoffV4 {
     })
 }
 
+fn checked(number: u64, previous: Option<&str>, document: &str) -> CheckedDocument {
+    let state = SessionState {
+        number,
+        previous_document_id: previous.map(id),
+        document: Some(&state_document(number, previous, document)),
+        access: &|_| FileAccess::Readable,
+    };
+    account_switch(&policy("propose", 80), &state)
+        .unwrap()
+        .unwrap()
+}
+
+/// The document the first golden record names.
+fn checked_first() -> CheckedDocument {
+    checked(1, None, "document-1")
+}
+
+/// The document the second golden record names.
+fn checked_second() -> CheckedDocument {
+    checked(2, Some("document-1"), "document-2")
+}
+
+#[test]
+fn append_rejects_a_record_with_another_state_document() {
+    let [first, second] = chain();
+    for (before, record, document, event) in [
+        (
+            Vec::new(),
+            first.clone(),
+            checked(1, None, "document-9"),
+            accept_event(|_| {}),
+        ),
+        (
+            vec![first],
+            second,
+            checked(2, Some("document-1"), "document-9"),
+            accept_account_switch("device-1"),
+        ),
+    ] {
+        let trigger = record.trigger;
+        let mut records = before.clone();
+        let result = append_handoff(
+            &mut records,
+            record,
+            &document,
+            &id(OWNER),
+            &policy("propose", 80),
+            &event,
+            registry,
+        );
+        assert_eq!(result, Err(AppendError::OtherDocument), "{trigger:?}");
+        assert_eq!(records, before, "{trigger:?}");
+    }
+}
+
 #[test]
 fn appends_context_and_account_switch_handoffs_in_order() {
     let expected = chain();
@@ -337,6 +397,7 @@ fn appends_context_and_account_switch_handoffs_in_order() {
     append_handoff(
         &mut records,
         first,
+        &checked_first(),
         &owner,
         &policy,
         &accept_event(|_| {}),
@@ -346,6 +407,7 @@ fn appends_context_and_account_switch_handoffs_in_order() {
     append_handoff(
         &mut records,
         second,
+        &checked_second(),
         &owner,
         &policy,
         &accept_account_switch("device-1"),
@@ -358,15 +420,26 @@ fn appends_context_and_account_switch_handoffs_in_order() {
 #[test]
 fn append_follows_the_policy_mode_and_not_the_context_threshold() {
     let [first, second] = chain();
-    for (before, record, event) in [
-        (Vec::new(), first.clone(), accept_event(|_| {})),
-        (vec![first], second, accept_account_switch("device-1")),
+    for (before, record, document, event) in [
+        (
+            Vec::new(),
+            first.clone(),
+            checked_first(),
+            accept_event(|_| {}),
+        ),
+        (
+            vec![first],
+            second,
+            checked_second(),
+            accept_account_switch("device-1"),
+        ),
     ] {
         let append = |mode: &str| {
             let mut records = before.clone();
             let result = append_handoff(
                 &mut records,
                 record.clone(),
+                &document,
                 &id(OWNER),
                 &policy(mode, 100),
                 &event,
@@ -399,6 +472,7 @@ fn append_rejects_consent_from_another_users_device() {
     let result = append_handoff(
         &mut records,
         second,
+        &checked_second(),
         &id(OWNER),
         &policy("propose", 80),
         &event,
@@ -422,6 +496,7 @@ fn append_rejects_a_broken_chain_with_valid_consent() {
     let result = append_handoff(
         &mut records,
         second,
+        &checked_second(),
         &id(OWNER),
         &policy("propose", 80),
         &accept_account_switch("device-1"),
@@ -435,6 +510,7 @@ fn append_rejects_a_broken_chain_with_valid_consent() {
     append_handoff(
         &mut records,
         linked,
+        &checked_second(),
         &id(OWNER),
         &policy("propose", 80),
         &accept_account_switch("device-1"),
@@ -457,6 +533,7 @@ fn append_rejects_model_refusal_even_with_an_accepted_alternative() {
     let result = append_handoff(
         &mut records,
         record,
+        &checked_first(),
         &id(OWNER),
         &policy("propose", 80),
         &event,
@@ -714,6 +791,7 @@ fn append_rejects_consent_later_than_the_record() {
     let result = append_handoff(
         &mut records,
         first,
+        &checked_first(),
         &id(OWNER),
         &drift_policy(5),
         &event,
@@ -741,4 +819,58 @@ fn loads_the_clock_drift_within_its_bounds() {
             "{secs}"
         );
     }
+}
+
+#[test]
+fn append_rejects_a_document_checked_for_another_position() {
+    let [first, second] = chain();
+    let before = vec![first];
+    for document in [
+        checked(1, None, "document-2"),
+        checked(2, Some("document-9"), "document-2"),
+    ] {
+        let mut records = before.clone();
+        let result = append_handoff(
+            &mut records,
+            second.clone(),
+            &document,
+            &id(OWNER),
+            &policy("propose", 80),
+            &accept_account_switch("device-1"),
+            registry,
+        );
+        assert_eq!(result, Err(AppendError::OtherDocument), "{document:?}");
+        assert_eq!(records, before, "{document:?}");
+    }
+}
+
+#[test]
+fn links_each_session_to_the_handoff_that_opened_it() {
+    let records = chain();
+    let position = |session: &CommonIdV1| session_position(&records, session).unwrap().unwrap();
+
+    let first = position(&records[0].source_session_id);
+    assert_eq!((first.number, first.previous_document_id), (1, None));
+    for record in &records {
+        let next = position(&record.target_session_id);
+        assert_eq!(next.number, record.number.get());
+        assert_eq!(
+            next.previous_document_id.as_ref(),
+            Some(&record.state_document_id)
+        );
+    }
+}
+
+#[test]
+fn places_a_session_only_in_a_chain_that_has_it() {
+    let records = chain();
+    let stranger = CommonIdV1::new("session-elsewhere".to_owned()).unwrap();
+    assert_eq!(session_position(&records, &stranger), Ok(None));
+    let alone = session_position(&[], &stranger).unwrap().unwrap();
+    assert_eq!((alone.number, alone.previous_document_id), (1, None));
+    // A broken chain places no one, not even a session it names.
+    assert_eq!(
+        session_position(&records[1..], &records[1].target_session_id),
+        Err(ChainError::PreviousHandoff)
+    );
 }

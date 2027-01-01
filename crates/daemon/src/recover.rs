@@ -81,7 +81,11 @@ pub(crate) fn run(
 fn describe(database: &Path, anchor: i64, stored: i64, id: &str) -> String {
     let records = |count: u64| format!("{count} record{}", if count == 1 { "" } else { "s" });
     let affected = records(anchor.abs_diff(stored));
-    let effect = if anchor > stored {
+    let effect = if anchor == stored {
+        "in the log itself; only the stored handoff documents or the key registered with them \
+         differ. An interrupted write loses the documents of one handoff, which cannot be brought \
+         back; for more than that, look for a newer copy of the database first"
+    } else if anchor > stored {
         "announced by the anchor but absent from the database. They cannot be brought back. An \
          interrupted write loses the records of one write; for more than that, look for a newer \
          copy of the database first"

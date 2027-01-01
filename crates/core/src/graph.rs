@@ -7,6 +7,7 @@ use serde::{Deserialize, Deserializer, de};
 
 use crate::gate::{is_short_name, same_name_loosely};
 
+pub mod links;
 pub mod scan;
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/graph.toml");
@@ -216,6 +217,158 @@ pub struct Graph {
     pub nodes: Vec<Node>,
     pub edges: Vec<Edge>,
     pub omitted: Omitted,
+}
+
+/// Converts a graph to the v1 record contract with stable node and edge order.
+/// Node indices in edges are remapped to the sorted node list.
+pub fn to_record_graph_v1(
+    graph: &Graph,
+) -> Result<
+    ads_contracts::generated::record_graph_v1::RecordGraphV1,
+    ads_contracts::support::ContractError,
+> {
+    use ads_contracts::generated::record_graph_v1 as contract;
+
+    let mut order: Vec<usize> = (0..graph.nodes.len()).collect();
+    order.sort_by(|&left, &right| {
+        let left = &graph.nodes[left];
+        let right = &graph.nodes[right];
+        (record_node_rank(left.kind), left.id.as_str())
+            .cmp(&(record_node_rank(right.kind), right.id.as_str()))
+    });
+    let mut remap = vec![0usize; graph.nodes.len()];
+    let nodes = order
+        .iter()
+        .enumerate()
+        .map(|(new_index, &old_index)| {
+            remap[old_index] = new_index;
+            let node = &graph.nodes[old_index];
+            contract::RecordGraphV1NodesItem::new(contract::RecordGraphV1NodesItemFields {
+                kind: match node.kind {
+                    NodeKind::File => contract::RecordGraphV1NodesItemKind::File,
+                    NodeKind::Folder => contract::RecordGraphV1NodesItemKind::Folder,
+                    NodeKind::Report => contract::RecordGraphV1NodesItemKind::Report,
+                    NodeKind::Decision => contract::RecordGraphV1NodesItemKind::Decision,
+                    NodeKind::Memory => contract::RecordGraphV1NodesItemKind::Memory,
+                    NodeKind::Task => contract::RecordGraphV1NodesItemKind::Task,
+                    NodeKind::Github => contract::RecordGraphV1NodesItemKind::Github,
+                    NodeKind::Opaque => contract::RecordGraphV1NodesItemKind::Opaque,
+                },
+                id: node.id.clone().try_into()?,
+                source_path: node
+                    .source_path
+                    .clone()
+                    .map(TryInto::try_into)
+                    .transpose()?,
+                date: node.date.map(TryInto::try_into).transpose()?,
+                size: node.size.map(TryInto::try_into).transpose()?,
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut edges: Vec<_> = graph
+        .edges
+        .iter()
+        .map(|edge| (remap[edge.from], remap[edge.to], edge.kind))
+        .collect();
+    edges.sort_by_key(|&(from, to, kind)| (from, to, record_edge_rank(kind)));
+    let edges = edges
+        .into_iter()
+        .map(|(from, to, kind)| {
+            Ok(contract::RecordGraphV1EdgesItem {
+                from: u16::try_from(from)
+                    .map_err(|_| {
+                        ads_contracts::support::ContractError::new(
+                            "RecordGraphV1NodeIndex",
+                            from.to_string(),
+                        )
+                    })?
+                    .try_into()?,
+                to: u16::try_from(to)
+                    .map_err(|_| {
+                        ads_contracts::support::ContractError::new(
+                            "RecordGraphV1NodeIndex",
+                            to.to_string(),
+                        )
+                    })?
+                    .try_into()?,
+                kind: match kind {
+                    EdgeKind::Contains => contract::RecordGraphV1EdgesItemKind::Contains,
+                    EdgeKind::Reference(LinkKind::Link) => {
+                        contract::RecordGraphV1EdgesItemKind::Link
+                    }
+                    EdgeKind::Reference(LinkKind::Path) => {
+                        contract::RecordGraphV1EdgesItemKind::Path
+                    }
+                    EdgeKind::Reference(LinkKind::Name) => {
+                        contract::RecordGraphV1EdgesItemKind::Name
+                    }
+                    EdgeKind::Reference(LinkKind::Mentions) => {
+                        contract::RecordGraphV1EdgesItemKind::Mentions
+                    }
+                    EdgeKind::Reference(LinkKind::Github) => {
+                        contract::RecordGraphV1EdgesItemKind::Github
+                    }
+                    EdgeKind::Reference(LinkKind::Task) => {
+                        contract::RecordGraphV1EdgesItemKind::Task
+                    }
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, ads_contracts::support::ContractError>>()?;
+    let omitted = graph.omitted;
+    Ok(contract::RecordGraphV1 {
+        version: contract::RecordGraphV1Version,
+        nodes: nodes.try_into()?,
+        edges: edges.try_into()?,
+        omitted: contract::RecordGraphV1Omitted {
+            invalid_entries: record_count(omitted.invalid_entries)?,
+            duplicate_entries: record_count(omitted.duplicate_entries)?,
+            hidden_entries: record_count(omitted.hidden_entries)?,
+            entries_over_node_limit: record_count(omitted.entries_over_node_limit)?,
+            references_over_entry_limit: record_count(omitted.references_over_entry_limit)?,
+            unresolved_references: record_count(omitted.unresolved_references)?,
+            references_over_node_limit: record_count(omitted.references_over_node_limit)?,
+            edges_over_limit: record_count(omitted.edges_over_limit)?,
+        },
+    })
+}
+
+fn record_count(
+    value: usize,
+) -> Result<
+    ads_contracts::generated::record_graph_v1::RecordGraphV1Count,
+    ads_contracts::support::ContractError,
+> {
+    u64::try_from(value)
+        .map_err(|_| {
+            ads_contracts::support::ContractError::new("RecordGraphV1Count", value.to_string())
+        })?
+        .try_into()
+}
+
+fn record_node_rank(kind: NodeKind) -> u8 {
+    match kind {
+        NodeKind::File => 0,
+        NodeKind::Folder => 1,
+        NodeKind::Report => 2,
+        NodeKind::Decision => 3,
+        NodeKind::Memory => 4,
+        NodeKind::Task => 5,
+        NodeKind::Github => 6,
+        NodeKind::Opaque => 7,
+    }
+}
+
+fn record_edge_rank(kind: EdgeKind) -> u8 {
+    match kind {
+        EdgeKind::Contains => 0,
+        EdgeKind::Reference(LinkKind::Link) => 1,
+        EdgeKind::Reference(LinkKind::Path) => 2,
+        EdgeKind::Reference(LinkKind::Name) => 3,
+        EdgeKind::Reference(LinkKind::Mentions) => 4,
+        EdgeKind::Reference(LinkKind::Github) => 5,
+        EdgeKind::Reference(LinkKind::Task) => 6,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]

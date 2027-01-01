@@ -2,8 +2,8 @@
 use crate::{
     AuditStore, StorageConfig, StorageError,
     anchor::{
-        AnchorStore, COMMITMENT_VERSION, Commitment, DatabaseId, GENESIS, POSITION,
-        REGISTERED_KEYS, ReanchorPlan,
+        AnchorStore, COMMITMENT_VERSION, Commitment, DatabaseId, GENESIS, KEYS_AND_ARTIFACTS,
+        POSITION, ReanchorPlan,
     },
     cipher::{self, AssociatedData, ChainKey, Ciphertext, KeyId, KeyProvider, SecretKey},
     config::VerifyOnAppend,
@@ -30,9 +30,41 @@ const CHAIN_LABEL: &[u8] = b"urn:ads:storage:chain-row";
 /// The original format remains in use for ordinary events.
 const ROW_FORMAT: i64 = 1;
 const GATE_ROW_FORMAT: i64 = 3;
+const HANDOFF_ARTIFACT_LABEL: &[u8] = b"urn:ads:storage:handoff-artifact:1";
+/// Label leading the chain MAC input of an artifact row, and its head in the commitment.
+const HANDOFF_CHAIN_LABEL: &[u8] = b"urn:ads:storage:handoff-artifact-chain:1";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffArtifactKind {
+    StateDocument,
+    OpeningPrompt,
+}
+
+impl HandoffArtifactKind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::StateDocument => "state_document",
+            Self::OpeningPrompt => "opening_prompt",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandoffArtifact {
+    pub artifact_id: CommonIdV1,
+    pub user_id: CommonIdV1,
+    pub kind: HandoffArtifactKind,
+    pub created_at: CommonTimestampV1,
+    pub body: String,
+}
+
+mod artifacts;
 mod legacy_approval;
+mod pending;
 mod restart;
+
+use artifacts::{ArtifactRow, artifact_head, read_artifact_in, verify_artifacts_in};
+pub use pending::{Pending, PendingReads, Unreadable, Visit};
 
 #[cfg(test)]
 mod mutant_killers;
@@ -123,6 +155,7 @@ fn gate_ids(
         return Err(StorageError::InvalidEvent);
     }
     crate::queue::check_binding(type_family, stream_family, entity, data)?;
+    crate::worker::check_binding(type_family, stream)?;
     let id = |name: &str| match data.get(name) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(text)) if CommonIdV1::new(text.as_str()).is_ok() => {
@@ -444,6 +477,18 @@ fn check_registered(
     Ok(true)
 }
 
+/// The current key, from one fetch, refused when `by_id` of the same id disagrees: rows sealed
+/// with it could never be read.
+fn current_key(keys: &dyn KeyProvider) -> Result<(KeyId, SecretKey), StorageError> {
+    let (id, current) = keys.current()?;
+    let key = keys.by_id(&id)?;
+    if cipher::same_key(&current, &key) {
+        Ok((id, key))
+    } else {
+        Err(StorageError::WrongKey)
+    }
+}
+
 /// Refuses a provider whose `current()` and `by_id` disagree on the same id.
 fn consistent(keys: &dyn KeyProvider) -> Result<(), StorageError> {
     if cipher::provider_is_consistent(keys)? {
@@ -455,7 +500,8 @@ fn consistent(keys: &dyn KeyProvider) -> Result<(), StorageError> {
 
 fn empty_log(tx: &rusqlite::Connection) -> Result<bool, StorageError> {
     Ok(tx.query_row(
-        "SELECT NOT EXISTS (SELECT 1 FROM event) AND NOT EXISTS (SELECT 1 FROM cipher_key)",
+        "SELECT NOT EXISTS (SELECT 1 FROM event) AND NOT EXISTS (SELECT 1 FROM cipher_key)
+            AND NOT EXISTS (SELECT 1 FROM handoff_artifact)",
         [],
         |row| row.get(0),
     )?)
@@ -495,7 +541,14 @@ fn commitment(tx: &rusqlite::Connection) -> Result<Commitment, StorageError> {
             hash.update(value);
         }
     }
-    result[REGISTERED_KEYS].copy_from_slice(&hash.finalize());
+    // Without artifacts the hash is the one of earlier versions, so their anchors still match.
+    if let Some((sequence, chain)) = artifact_head(tx)? {
+        for value in [HANDOFF_CHAIN_LABEL, &sequence.to_be_bytes(), &chain] {
+            hash.update((value.len() as u64).to_be_bytes());
+            hash.update(value);
+        }
+    }
+    result[KEYS_AND_ARTIFACTS].copy_from_slice(&hash.finalize());
     Ok(result)
 }
 
@@ -544,7 +597,8 @@ fn recovery_plan(
     verify_in(tx, keys, None)?;
     let unused: bool = tx.query_row(
         "SELECT EXISTS (SELECT 1 FROM cipher_key AS k
-         WHERE NOT EXISTS (SELECT 1 FROM event AS e WHERE e.key_id = k.key_id))",
+         WHERE NOT EXISTS (SELECT 1 FROM event AS e WHERE e.key_id = k.key_id)
+           AND NOT EXISTS (SELECT 1 FROM handoff_artifact AS a WHERE a.key_id = k.key_id))",
         [],
         |row| row.get(0),
     )?;
@@ -627,6 +681,72 @@ fn check_log_schema(tx: &Transaction<'_>) -> Result<(), StorageError> {
 }
 
 impl EventLog {
+    /// Stores both artifacts under one SQLite write transaction. IDs are globally unique and
+    /// rows cannot be replaced, updated or removed after commit.
+    ///
+    /// The anchor and both chains are checked first, and the anchor moves with the pair. Errors
+    /// of the anchor and of the key are those of [`Self::append`]. A failed SQLite commit leaves
+    /// the anchor ahead, as there, until the owner confirms the recovery.
+    pub fn store_handoff_artifacts(
+        &mut self,
+        state_document: &HandoffArtifact,
+        opening_prompt: &HandoffArtifact,
+    ) -> Result<(), StorageError> {
+        if state_document.kind != HandoffArtifactKind::StateDocument
+            || opening_prompt.kind != HandoffArtifactKind::OpeningPrompt
+            || state_document.user_id != opening_prompt.user_id
+            || state_document.artifact_id == opening_prompt.artifact_id
+            || state_document.body.is_empty()
+            || opening_prompt.body.is_empty()
+            || state_document.body.len() > 16_777_216
+            || opening_prompt.body.len() > 16_777_216
+        {
+            return Err(StorageError::InvalidEvent);
+        }
+        let (key_id, key) = current_key(&*self.keys)?;
+        let tx = self
+            .store
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let anchor = match &self.anchor {
+            Some(anchor) => {
+                #[cfg(test)]
+                {
+                    self.verifications += 1;
+                }
+                let (database, version) =
+                    anchored_in(&tx, &**anchor, &*self.keys, &self.queue_reads)?;
+                self.verified_data_version = version;
+                Some((anchor, database))
+            }
+            None => None,
+        };
+        register(&tx, &key_id, &key)?;
+        for artifact in [state_document, opening_prompt] {
+            ArtifactRow::seal(&tx, artifact, &key_id, &key)?.insert(&tx)?;
+        }
+        if let Some((anchor, database)) = anchor {
+            // Published under the writer lock, as in `append`.
+            anchor.store(database, &commitment(&tx)?)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns no row for an unknown ID or an ID owned by another user. The anchor and both
+    /// chains are checked under the write lock first, so a removed row is an error, not `None`.
+    pub fn read_handoff_artifact(
+        &self,
+        artifact_id: &CommonIdV1,
+        user_id: &CommonIdV1,
+    ) -> Result<Option<HandoffArtifact>, StorageError> {
+        if self.anchor.is_some() {
+            return self
+                .read_anchored(|log, tx| read_artifact_in(tx, &*log.keys, artifact_id, user_id));
+        }
+        read_artifact_in(&self.store.connection, &*self.keys, artifact_id, user_id)
+    }
+
     pub fn busy_timeout_ms(&self) -> u32 {
         self.config.busy_timeout_ms()
     }
@@ -787,7 +907,8 @@ impl EventLog {
     /// `Constraint`: the database refused the row (repeated `id`, or a trigger);
     /// do not retry unchanged. `InvalidEvent`: `type` or stream family over its
     /// bound, a gate event whose `action_id`/`approval_id` disagree with its
-    /// stream, or a queue event outside `queue/<data.queue_id>` (and back).
+    /// stream, a queue event outside `queue/<data.queue_id>` (and back), or a
+    /// worker event outside `worker/registry` (and back).
     /// `QueueFull`: the queue stream already holds `queue_max_events` events
     /// (one `queue.stopped:1` still enters); raise `queue_max_events` and reopen,
     /// or create another queue. `Full`: the disk is full; free space and retry.
@@ -1118,14 +1239,7 @@ fn sealing(
     let seq = i64::try_from(event.seq.get()).map_err(|_| StorageError::InvalidEvent)?;
     // One fetch of the key material, used for the key check, the cipher and
     // the chain alike, so a provider that changes mid-append cannot split them.
-    let (key_id, key) = {
-        let (id, current) = keys.current()?;
-        let key = keys.by_id(&id)?;
-        if !cipher::same_key(&current, &key) {
-            return Err(StorageError::WrongKey);
-        }
-        (id, key)
-    };
+    let (key_id, key) = current_key(keys)?;
     Ok(Sealing {
         action_id,
         approval_id,
@@ -1198,17 +1312,16 @@ fn insert_row(
     if !crate::queue::within_cap(tx, kind, stream, seq, config)? {
         return Err(StorageError::QueueFull);
     }
-    let last: Option<(i64, Vec<u8>, String)> = tx
+    let last: Option<(i64, Vec<u8>)> = tx
         .query_row(
-            "SELECT position, chain, key_id FROM event ORDER BY position DESC LIMIT 1",
+            "SELECT position, chain FROM event ORDER BY position DESC LIMIT 1",
             [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let last_id = last.as_ref().map(|(_, _, id)| id.as_str());
-    register(tx, &key_id, &key, last_id)?;
+    register(tx, &key_id, &key)?;
     let (position, prev_chain) = match last {
-        Some((position, chain, _)) => (position + 1, chain),
+        Some((position, chain)) => (position + 1, chain),
         None => (1, genesis(tx)?),
     };
     let mut row = Row {
@@ -1340,70 +1453,6 @@ fn journal_error(error: StorageError) -> JournalError {
         | StorageError::InvalidEvent => JournalError::Integrity,
         StorageError::Busy => JournalError::Busy,
         _ => JournalError::Unavailable,
-    }
-}
-
-/// One pending approval as [`EventLog::visit_pending_approvals`] hands it over.
-pub enum Pending {
-    History(GateHistory),
-    /// A gate request whose history does not read; its `action_id` as stored and why.
-    Unreadable(String, Unreadable),
-}
-
-/// Why a stored gate history is not used. The codes are stable and name no content.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unreadable {
-    /// The rows do not decode: an id that is not one, a row this core does not know, or more
-    /// rows than a history holds.
-    Undecodable,
-    /// The rows decode, but the events do not replay through the gate machine.
-    ReplayFailed,
-}
-
-impl Unreadable {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Undecodable => "history_undecodable",
-            Self::ReplayFailed => "history_replay_failed",
-        }
-    }
-}
-
-/// What the visitor of [`EventLog::visit_pending_approvals`] does with an entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Visit {
-    /// Counts toward the limit.
-    Take,
-    Skip,
-    Stop,
-}
-
-/// Reads in the transaction of [`EventLog::visit_pending_approvals`].
-pub struct PendingReads<'a> {
-    log: &'a EventLog,
-    tx: &'a Transaction<'a>,
-}
-
-impl PendingReads<'_> {
-    /// [`EventLog::read_stream`] in the listing's transaction.
-    pub fn read_stream(
-        &self,
-        stream: &EventEnvelopeV1Stream,
-        from_seq: u64,
-        limit: u32,
-    ) -> Result<Vec<StoredEvent>, StorageError> {
-        self.log.read_stream_in(self.tx, stream, from_seq, limit)
-    }
-
-    /// [`EventLog::stream_sizes`] in the listing's transaction.
-    pub fn stream_sizes(
-        &self,
-        stream: &EventEnvelopeV1Stream,
-        from_seq: u64,
-        limit: u32,
-    ) -> Result<Vec<usize>, StorageError> {
-        let limit = limit.min(self.log.config.read_page_limit);
-        stream_sizes_in(self.tx, stream, from_seq, limit)
     }
 }
 
@@ -1579,91 +1628,6 @@ fn stream_sizes_in(
 }
 
 impl EventLog {
-    /// The histories of the actions whose approval was requested and has no decision yet
-    /// (granted, denied or expired) and that `keep` accepts, oldest request first, at most
-    /// `limit` (capped by `read_page_limit`). Collects [`Self::visit_pending_approvals`]; an
-    /// unreadable history is left out.
-    pub fn pending_approvals(
-        &self,
-        limit: u32,
-        keep: &mut dyn FnMut(&GateHistory) -> bool,
-    ) -> Result<Vec<GateHistory>, StorageError> {
-        let mut kept = Vec::new();
-        self.visit_pending_approvals(limit, &mut |entry, _, full| match entry {
-            _ if full => Visit::Stop,
-            Pending::History(history) if keep(&history) => {
-                kept.push(history);
-                Visit::Take
-            }
-            _ => Visit::Skip,
-        })?;
-        Ok(kept)
-    }
-
-    /// Hands the pending approvals to `visit` one at a time, oldest request first, until it
-    /// answers [`Visit::Stop`]. After `limit` entries are taken (capped by `read_page_limit`),
-    /// the visitor receives `full = true` and can look for another eligible entry. Only gate
-    /// rows count: a request or a decision of another row format neither lists nor hides an
-    /// action. Each history is read only when its turn comes. Skipped histories do not count
-    /// toward the page limit. `reads` serves other streams in the same transaction. A gate history that
-    /// does not read comes as [`Pending::Unreadable`], once per action, and the walk goes on.
-    /// It runs under the write lock after the anchor and the whole chain were
-    /// checked once. A validity that is over without an `approval.expired` still counts as
-    /// waiting: the caller judges the clock.
-    pub fn visit_pending_approvals(
-        &self,
-        limit: u32,
-        visit: &mut dyn FnMut(Pending, &PendingReads<'_>, bool) -> Visit,
-    ) -> Result<(), StorageError> {
-        let limit = usize::try_from(limit.min(self.config.read_page_limit)).unwrap_or(usize::MAX);
-        self.read_anchored(|log, tx| {
-            let mut statement = tx.prepare(
-                "WITH pending AS NOT MATERIALIZED (
-                     SELECT asked.action_id, asked.position FROM event AS asked
-                     WHERE asked.type = ?1 AND asked.format = ?5 AND asked.action_id IS NOT NULL
-                       AND NOT EXISTS (SELECT 1 FROM event AS failed
-                                       WHERE failed.action_id = asked.action_id AND failed.format = ?5
-                                         AND failed.type = 'urn:ads:event:action.failed:1')
-                       AND NOT EXISTS (SELECT 1 FROM event AS decided
-                                       WHERE decided.approval_id = asked.approval_id
-                                         AND decided.format = ?5
-                                         AND decided.type IN (?2, ?3, ?4))
-                 )
-                 SELECT candidate.action_id FROM pending AS candidate
-                 WHERE candidate.position = (
-                     SELECT earlier.position FROM pending AS earlier
-                     WHERE earlier.action_id = candidate.action_id
-                     ORDER BY earlier.position LIMIT 1
-                 )
-                 ORDER BY candidate.position",
-            )?;
-            let mut rows = statement.query(params![
-                "urn:ads:event:approval.requested:2",
-                "urn:ads:event:approval.granted:2",
-                "urn:ads:event:approval.denied:2",
-                "urn:ads:event:approval.expired:2",
-                GATE_ROW_FORMAT,
-            ])?;
-            let reads = PendingReads { log, tx };
-            let mut taken = 0;
-            while let Some(row) = rows.next()? {
-                let id: String = row.get(0)?;
-                let entry = match readable_gate(tx, &*log.keys, &id)? {
-                    Ok(history) => Pending::History(history),
-                    Err(reason) => Pending::Unreadable(id, reason),
-                };
-                let full = taken == limit;
-                match visit(entry, &reads, full) {
-                    Visit::Take if full => break,
-                    Visit::Take => taken += 1,
-                    Visit::Skip => {}
-                    Visit::Stop => break,
-                }
-            }
-            Ok(())
-        })
-    }
-
     /// What `approval.close` may close for `action_id`, at most `limit` requests, read under
     /// the write lock after the anchor and the whole chain were checked. Writes nothing.
     pub fn closable_requests(&self, action_id: &Id, limit: u32) -> Result<Closable, StorageError> {
@@ -1919,7 +1883,8 @@ fn read_gate(
     Ok(plan.map(|plan| GateHistory { plan, events }))
 }
 
-/// Checks the whole chain on the table. Returns the row count and what it saw of `stream`.
+/// Checks the whole chain on the table, then the one of the handoff artifacts. Returns the
+/// event count and what it saw of `stream`.
 fn verify_in(
     tx: &rusqlite::Connection,
     keys: &dyn KeyProvider,
@@ -1963,6 +1928,7 @@ fn verify_in(
         }
         previous = row.chain;
     }
+    verify_artifacts_in(tx, keys, count)?;
     let count = u64::try_from(count).map_err(|_| StorageError::Corrupt)?;
     Ok((count, found))
 }
@@ -2086,16 +2052,32 @@ fn chain_key_of(
     }
 }
 
-/// Registers the key's check on first use, inside the append transaction, or
-/// confirms the key matches the one already registered.
-fn register(
-    tx: &Transaction<'_>,
-    id: &KeyId,
-    key: &SecretKey,
-    last_id: Option<&str>,
-) -> Result<(), StorageError> {
+/// The key that sealed the latest write, event or handoff artifact. Every other registered key
+/// is retired.
+fn active_key(tx: &Transaction<'_>) -> Result<Option<String>, StorageError> {
+    let latest = |sql: &str| -> rusqlite::Result<Option<(i64, String)>> {
+        tx.query_row(sql, [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .optional()
+    };
+    let event = latest("SELECT position, key_id FROM event ORDER BY position DESC LIMIT 1")?;
+    let artifact = latest(
+        "SELECT event_position, key_id FROM handoff_artifact ORDER BY sequence DESC LIMIT 1",
+    )?;
+    // An artifact records the last event before it, so an equal position means it came later.
+    let newest = match (event, artifact) {
+        (Some(event), Some(artifact)) if event.0 > artifact.0 => Some(event),
+        (event, artifact) => artifact.or(event),
+    };
+    Ok(newest.map(|(_, key_id)| key_id))
+}
+
+/// Registers the key's check on first use, inside the writing transaction, or confirms the key
+/// is the active one and matches its registration.
+fn register(tx: &Transaction<'_>, id: &KeyId, key: &SecretKey) -> Result<(), StorageError> {
     match registered(tx, id)? {
-        Some(_) if last_id.is_some_and(|last| last != id.as_str()) => Err(StorageError::WrongKey),
+        Some(_) if active_key(tx)?.is_some_and(|active| active != id.as_str()) => {
+            Err(StorageError::WrongKey)
+        }
         Some(check) => matches_check(key, &check),
         None => {
             let check = cipher::key_check_with(id, key)?;

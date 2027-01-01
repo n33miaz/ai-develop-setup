@@ -723,6 +723,8 @@ pub fn replay_task<'a>(
 pub struct ReplayedQueue {
     /// One record per task, in creation order.
     pub tasks: Vec<RecordQueueTaskV3>,
+    /// Tasks currently running on a remote device under a live lease.
+    pub leased_task_ids: HashSet<CommonIdV1>,
     /// Why each task now in `failed` failed, when the log says so.
     pub failures: HashMap<CommonIdV1, EventQueueTaskStateChangedV2DataFailure>,
     pub anchor: Option<ClockAnchor>,
@@ -748,6 +750,15 @@ pub fn replay_queue<'a>(
     let replayed = replay(None, log, owner_at)?;
     Ok(ReplayedQueue {
         tasks: replayed.tasks.iter().map(TaskProgress::record).collect(),
+        leased_task_ids: replayed
+            .tasks
+            .iter()
+            .filter(|task| {
+                task.state == Running
+                    && task.running_via == Some(EventQueueTaskStateChangedV2DataVia::RemoteDevice)
+            })
+            .map(|task| task.creation.task_id.clone())
+            .collect(),
         failures: replayed
             .tasks
             .iter()
@@ -764,6 +775,7 @@ struct TaskProgress<'a> {
     /// Title and tool, recorded only by `queue.task_created:4`.
     details: Option<(&'a CommonQueueTaskTitleV1, &'a CommonIdV1)>,
     state: CommonQueueTaskStateV1,
+    running_via: Option<EventQueueTaskStateChangedV2DataVia>,
     attempts: u64,
     /// Reason the last change gave for the failure; a later change clears it.
     failure: Option<EventQueueTaskStateChangedV2DataFailure>,
@@ -967,22 +979,30 @@ fn replay<'a>(
                     creation: admitted,
                     details,
                     state: Queued,
+                    running_via: None,
                     attempts: 0,
                     failure: None,
                     updated_at: admitted.ts,
                 });
             }
             QueueLogEvent::TaskStateChanged(_) | QueueLogEvent::TaskStateChangedV2(_) => {
-                let (changed_task, from, to, recorded_attempts, failure) = match event {
+                let (changed_task, from, to, recorded_attempts, failure, via) = match event {
                     QueueLogEvent::TaskStateChanged(change) => {
                         let data = &change.data;
                         let attempts = data.attempts.get();
-                        (&data.task_id, data.from, data.to, attempts, None)
+                        (&data.task_id, data.from, data.to, attempts, None, None)
                     }
                     QueueLogEvent::TaskStateChangedV2(change) => {
                         let data = &change.data;
                         let attempts = data.attempts.get();
-                        (&data.task_id, data.from, data.to, attempts, data.failure)
+                        (
+                            &data.task_id,
+                            data.from,
+                            data.to,
+                            attempts,
+                            data.failure,
+                            data.via,
+                        )
                     }
                     _ => unreachable!("task state change"),
                 };
@@ -1014,6 +1034,7 @@ fn replay<'a>(
                     return Err(ReplayRefusal::InvalidChange);
                 }
                 *state = to;
+                task.running_via = (to == Running).then_some(via).flatten();
                 task.failure = failure;
                 task.updated_at = event.ts();
             }
@@ -1430,7 +1451,11 @@ fn check_admission<'a>(
 /// queue is `running`, so one queue never runs two tasks at once. The caller checks that the
 /// queue is enabled; `next_attempt_count` refuses the start otherwise.
 pub fn next_dispatchable_task(queue: &ReplayedQueue) -> Option<&RecordQueueTaskV3> {
-    if queue.tasks.iter().any(|task| task.state == Running) {
+    if queue
+        .tasks
+        .iter()
+        .any(|task| task.state == Running && !queue.leased_task_ids.contains(&task.id))
+    {
         return None;
     }
     queue.tasks.iter().find(|task| task.state == Queued)

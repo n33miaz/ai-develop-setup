@@ -1,0 +1,77 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:event:worker.revoked:1",
+  "title": "Trabalhador revogado",
+  "description": "O dono revogou um trabalhador na máquina principal. É definitivo: o identificador e a chave do aparelho não voltam a ser inscritos.",
+  "allOf": [
+    {
+      "$ref": "urn:ads:event:envelope:1"
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "stream",
+        "data",
+        "actor"
+      ],
+      "properties": {
+        "type": {
+          "const": "urn:ads:event:worker.revoked:1"
+        },
+        "stream": {
+          "const": "worker/registry"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "device_id",
+            "owner_id",
+            "via"
+          ],
+          "properties": {
+            "device_id": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "owner_id": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "via": {
+              "const": "local_ui"
+            }
+          }
+        },
+        "actor": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "device"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAC",
+      "type": "urn:ads:event:worker.revoked:1",
+      "ts": "2030-01-02T03:04:05Z",
+      "stream": "worker/registry",
+      "seq": 2,
+      "actor": {
+        "kind": "device",
+        "id": "device-01"
+      },
+      "cause": null,
+      "data_class": "internal",
+      "data": {
+        "device_id": "device-worker",
+        "owner_id": "owner-01",
+        "via": "local_ui"
+      }
+    }
+  ]
+}

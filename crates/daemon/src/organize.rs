@@ -8,8 +8,10 @@
 
 use std::error::Error;
 use std::fmt;
+use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use ads_adapter_fs::organize::{ApplyFailure, Organizer, Outcome};
@@ -19,11 +21,13 @@ use ads_contracts::{
     RecordOrganizePlanV1Moves as Moves, RecordOrganizePortableV1,
 };
 use ads_core::gate::{AbsPath, GatePolicy};
+use ads_core::organization_drift::{self, AcceptError, Change as RuleChange, DriftError};
 use ads_core::organize::portable::{self, Matched, PortableError};
 use ads_core::organize::rules::{self, RulesError};
 use ads_core::organize::{
     self, ConsentError, Fence, OrganizePolicy, PlanError, grant_consent, leave_dry_run,
 };
+use ads_private_dir::ControlDir;
 
 use crate::api::ApiError;
 use crate::events::{new_id, now_ts};
@@ -36,6 +40,41 @@ const ENABLED_KEY: &str = "file_organization_enabled";
 /// The exported rules and their backup copy.
 pub const RULES_FILE: &str = "organize-rules.toml";
 pub const RULES_BACKUP_FILE: &str = "organize-rules.backup.toml";
+
+/// The accepted rules of this machine with the last sync, and the state they replaced.
+pub const SYNC_FILE: &str = "organize-sync.json";
+pub const SYNC_BACKUP_FILE: &str = "organize-sync.backup.json";
+
+const SYNC_VERSION: u32 = 1;
+
+/// Room for the two rules texts once escaped.
+const SYNC_MAX_BYTES: u64 = 4 * rules::MAX_BYTES as u64;
+
+/// Both texts in one file, so one is never saved without the other.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedSync {
+    version: u32,
+    rules: String,
+    last_sync: Option<String>,
+}
+
+/// The text of the saved state, or `None` when nothing was saved.
+fn read_sync(state: &ControlDir) -> Result<Option<Vec<u8>>, OrganizeError> {
+    let file = match state.open_private_file(SYNC_FILE) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(OrganizeError::State(error)),
+    };
+    let mut bytes = Vec::new();
+    file.take(SYNC_MAX_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(OrganizeError::State)?;
+    if bytes.len() as u64 > SYNC_MAX_BYTES {
+        return Err(OrganizeError::SavedState);
+    }
+    Ok(Some(bytes))
+}
 
 /// Reads `file_organization_enabled` from installer parameters. A missing key, a value that
 /// is not a boolean or text that is not TOML read as disabled.
@@ -70,8 +109,16 @@ pub enum OrganizeError {
     Consent(ConsentError),
     Portable(PortableError),
     Rules(RulesError),
+    Drift(DriftError),
+    Accept(AcceptError),
+    /// The rules file was not read.
+    Read(Stop),
     /// The rules file or its copy was not written; the stop says which state is left.
     Write(Stop),
+    /// The saved sync state was not read or written.
+    State(io::Error),
+    /// The saved sync state is not one this version wrote.
+    SavedState,
     Contract(ContractError),
     /// The clock or the identifier source failed.
     Clock(ApiError),
@@ -95,7 +142,12 @@ impl fmt::Display for OrganizeError {
             Self::Consent(e) => e.fmt(f),
             Self::Portable(e) => e.fmt(f),
             Self::Rules(e) => e.fmt(f),
+            Self::Drift(e) => e.fmt(f),
+            Self::Accept(e) => e.fmt(f),
+            Self::Read(e) => write!(f, "the rules were not imported: {e}"),
             Self::Write(e) => write!(f, "the rules were not exported: {e}"),
+            Self::State(e) => write!(f, "the saved sync state is not accessible: {e}"),
+            Self::SavedState => f.write_str("the saved sync state is not valid"),
             Self::Contract(e) => e.fmt(f),
             Self::Clock(e) => write!(f, "the clock or the identifier source is unavailable: {e}"),
             Self::Open(e) => write!(f, "the folder could not be opened: {e}"),
@@ -127,6 +179,18 @@ impl From<PortableError> for OrganizeError {
 impl From<RulesError> for OrganizeError {
     fn from(e: RulesError) -> Self {
         Self::Rules(e)
+    }
+}
+
+impl From<DriftError> for OrganizeError {
+    fn from(e: DriftError) -> Self {
+        Self::Drift(e)
+    }
+}
+
+impl From<AcceptError> for OrganizeError {
+    fn from(e: AcceptError) -> Self {
+        Self::Accept(e)
     }
 }
 
@@ -208,6 +272,129 @@ impl OrganizeService {
         self.open_admitted(folder)?
             .publish(RULES_FILE, RULES_BACKUP_FILE, text.as_bytes())
             .map_err(OrganizeError::Write)
+    }
+
+    /// This service with the rules of the [`RULES_FILE`] in `folder`, which is admitted as a
+    /// folder to organize is. The gate, the CLI profiles and the machine settings stay this
+    /// machine's, and the folder to sort is still the one given to [`Self::dry_run`]. Nothing
+    /// is written or saved.
+    pub fn import_rules(&self, folder: &Path) -> Result<Self, OrganizeError> {
+        let bytes = self.read_rules(folder)?;
+        Ok(self.with_policy(rules::parse(&bytes, &self.policy)?))
+    }
+
+    fn read_rules(&self, folder: &Path) -> Result<Vec<u8>, OrganizeError> {
+        if !self.enabled {
+            return Err(OrganizeError::Disabled);
+        }
+        self.open_admitted(folder)?
+            .read(RULES_FILE, rules::MAX_BYTES)
+            .map_err(OrganizeError::Read)
+    }
+
+    fn with_policy(&self, policy: OrganizePolicy) -> Self {
+        Self::new(
+            self.enabled,
+            policy,
+            self.gate.clone(),
+            self.cli_profiles.clone(),
+        )
+    }
+
+    /// Compares this machine's rules with an exported rules file in an admitted folder.
+    /// `last_sync` is the rules text both sides last agreed on, when available. This only
+    /// reads the file; it does not change rules or grant consent.
+    pub fn detect_rule_drift(
+        &self,
+        folder: &Path,
+        last_sync: Option<&[u8]>,
+    ) -> Result<Vec<RuleChange>, OrganizeError> {
+        let bytes = self.read_rules(folder)?;
+        Ok(organization_drift::detect(&self.policy, &bytes, last_sync)?)
+    }
+
+    /// A new dry run of `root` under this machine's rules plus the `accepted` changes, each
+    /// one as [`Self::detect_rule_drift`] offered it for the same `folder` and `last_sync`.
+    /// Returns the service with those rules, which is the one to [`Self::apply`] the plan:
+    /// no item is consented, and no rule is saved.
+    pub fn plan_rule_changes(
+        &self,
+        folder: &Path,
+        last_sync: Option<&[u8]>,
+        accepted: &[RuleChange],
+        root: &Path,
+    ) -> Result<(Self, RecordOrganizePlanV1), OrganizeError> {
+        let bytes = self.read_rules(folder)?;
+        if accepted.is_empty() {
+            return Err(OrganizeError::NoConsent);
+        }
+        let policy = organization_drift::accept(&self.policy, &bytes, last_sync, accepted)?;
+        let service = self.with_policy(policy);
+        let plan = service.dry_run(root)?;
+        Ok((service, plan))
+    }
+
+    /// The text to give as `last_sync` from now on, called on the service
+    /// [`Self::plan_rule_changes`] returned, with the same `folder` and previous `last_sync`.
+    /// It is `organization_drift::last_sync`; the caller keeps it, nothing is written.
+    pub fn next_last_sync(
+        &self,
+        folder: &Path,
+        previous: Option<&[u8]>,
+    ) -> Result<Option<String>, OrganizeError> {
+        let bytes = self.read_rules(folder)?;
+        Ok(organization_drift::last_sync(
+            &self.policy,
+            &bytes,
+            previous,
+        )?)
+    }
+
+    /// Saves this service's rules and the [`Self::next_last_sync`] of them in the private
+    /// `state` folder, called once the owner keeps what [`Self::plan_rule_changes`] returned.
+    /// The state it replaces is kept as [`SYNC_BACKUP_FILE`]. No file is moved.
+    pub fn save_rule_sync(
+        &self,
+        state: &ControlDir,
+        folder: &Path,
+        previous: Option<&[u8]>,
+    ) -> Result<(), OrganizeError> {
+        let saved = SavedSync {
+            version: SYNC_VERSION,
+            last_sync: self.next_last_sync(folder, previous)?,
+            rules: rules::render(&self.policy)?,
+        };
+        let bytes = serde_json::to_vec(&saved).map_err(|_| OrganizeError::SavedState)?;
+        if let Some(old) = read_sync(state)? {
+            state
+                .publish(SYNC_BACKUP_FILE, &old)
+                .map_err(OrganizeError::State)?;
+        }
+        state
+            .publish(SYNC_FILE, &bytes)
+            .map_err(OrganizeError::State)
+    }
+
+    /// The service with the rules saved in `state` and the last sync to give to
+    /// [`Self::detect_rule_drift`], or `None` when nothing was saved. The saved rules are
+    /// judged as an imported file is, and the machine settings stay this service's.
+    pub fn saved_rule_sync(
+        &self,
+        state: &ControlDir,
+    ) -> Result<Option<(Self, Option<String>)>, OrganizeError> {
+        if !self.enabled {
+            return Err(OrganizeError::Disabled);
+        }
+        let Some(bytes) = read_sync(state)? else {
+            return Ok(None);
+        };
+        let saved: SavedSync =
+            serde_json::from_slice(&bytes).map_err(|_| OrganizeError::SavedState)?;
+        if saved.version != SYNC_VERSION {
+            return Err(OrganizeError::SavedState);
+        }
+        let policy = rules::parse(saved.rules.as_bytes(), &self.policy)?;
+        Ok(Some((self.with_policy(policy), saved.last_sync)))
     }
 
     /// Plans the sorting of `root` and touches nothing: the folder is only listed. Every item
@@ -340,7 +527,10 @@ fn reason(error: &OrganizeError) -> &'static str {
         OrganizeError::Consent(_) => "consent_refused",
         OrganizeError::Portable(_) => "portable_refused",
         OrganizeError::Rules(_) => "rules_refused",
+        OrganizeError::Drift(_) | OrganizeError::Accept(_) => "rules_refused",
         OrganizeError::Write(_) => "write_refused",
+        OrganizeError::State(_) | OrganizeError::SavedState => "sync_state_refused",
+        OrganizeError::Read(_) => "read_refused",
         OrganizeError::Open(_) => "root_not_opened",
         OrganizeError::Apply(_) => "apply_refused",
         OrganizeError::Contract(_) | OrganizeError::Clock(_) => "unavailable",

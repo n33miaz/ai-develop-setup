@@ -1,43 +1,10 @@
-use std::{
-    fs,
-    io::ErrorKind,
-    path::PathBuf,
-    process,
-    sync::atomic::{AtomicU64, Ordering},
-};
+mod common;
+
+use std::fs;
 
 use ads_adapter_workspace::Workspace;
 use ads_core::graph::scan::{ListedKind, Tree};
-
-/// A new folder under the build's temporary folder; left for the next clean.
-fn scratch(name: &str) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
-    fs::create_dir_all(&root).expect("temporary folder");
-    loop {
-        let next = NEXT.fetch_add(1, Ordering::Relaxed);
-        let folder = root.join(format!("{name}-{}-{next}", process::id()));
-        match fs::create_dir(&folder) {
-            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-            made => return made.map(|()| folder).expect("scratch"),
-        }
-    }
-}
-
-fn link_folder(target: &PathBuf, link: &PathBuf) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).expect("symlink");
-    #[cfg(windows)]
-    {
-        let status = process::Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .args([link, target])
-            .stdout(process::Stdio::null())
-            .status()
-            .expect("mklink");
-        assert!(status.success());
-    }
-}
+use common::{link_folder, scratch};
 
 #[test]
 fn folders_with_the_same_name_are_different() {

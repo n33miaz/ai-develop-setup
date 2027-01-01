@@ -1,6 +1,6 @@
 # 0040. Native session recorder
 
-Status: proposta. Complementa a [ADR 0036](0036-memory-layers.md).
+Status: aceita em 01/01/2027. Complementa a [ADR 0036](0036-memory-layers.md). Ainda não implementado: o comando de restauração da cópia; a gravação dos registros importados (o [adaptador](../../crates/adapters/memory-import/README.md) só lê e planeja); o comando `spool` (o `hook` já esvazia a fila em espera); o programa no pacote do instalador; e o cofre fora do Windows. Colar os ganchos numa sessão real das ferramentas ainda não foi exercitado.
 
 ## Contexto
 

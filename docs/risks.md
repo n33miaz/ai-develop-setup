@@ -53,7 +53,7 @@ Estado da mitigação, em cada risco:
 | [Texto de ferramenta tratado como instrução](#texto-de-ferramenta-tratado-como-instrução) | núcleo e adaptadores | só regra escrita |
 | [Gravador de sessões com contexto injetado ou misturado](#gravador-de-sessões-com-contexto-injetado-ou-misturado) | núcleo | parcial: política e gravador testados; gravador desligado por padrão |
 | [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e `ads-adapter-fs` | parcial: ensaio e aplicação implementados e testados; comando e confirmação pendentes |
-| [Compactação de saída nas configurações do agente](#compactação-de-saída-nas-configurações-do-agente) | mantenedor e `ads-adapter-fs` | parcial: ligar, desfazer e programa do hook implementados e testados; comando pendente |
+| [Compactação de saída nas configurações do agente](#compactação-de-saída-nas-configurações-do-agente) | mantenedor e `ads-adapter-fs` | parcial: `enable`, `record-sizes`, `undo` e hook implementados e testados; conferência em sessão real e medição pendentes |
 | [Instruções de agente sobrepostas ou ignoradas](#instruções-de-agente-sobrepostas-ou-ignoradas) | mantenedor | parcial |
 | [Segredo ou dado pessoal no repositório público](#segredo-ou-dado-pessoal-no-repositório-público) | mantenedor e CI | parcial |
 | [Dependência com licença incompatível](#dependência-com-licença-incompatível) | mantenedor e CI | implementada e testada |
@@ -285,7 +285,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `inspection_max_bytes`, `integrity_check_on_open`, `max_event_bytes`, `read_page_limit` e `read_page_max_bytes` em [`defaults/storage.toml`](../defaults/storage.toml).
 - **Plano B.** Restaurar uma cópia que corresponda à âncora ou usar a [recuperação confirmada](../crates/storage/README.md#âncora-no-cofre) após conferir a cadeia. Cofre inacessível ou divergência bloqueiam escrita.
 - **Exposição da pasta de auditoria.** O daemon cria a pasta final com permissões da conta atual e recusa pastas existentes com acesso de terceiros, compartilhamentos de rede e destinos dentro de raízes de trabalho. A recusa ocorre antes da abertura do banco. Para retomar, use um local privado e siga a recuperação confirmada quando houver mudança de endereço. [Configuração e erros](../crates/storage/README.md#âncora-no-cofre).
-- **O que falta.** Backup e restauração testada (P5). Quem escreve no arquivo pode remover os gatilhos e alterar linhas; sem a chave não recalcula a cadeia, e a abertura confere a âncora para detectar alterações no fim do log e nos registros de chaves. A abertura também inspeciona o esquema e verifica a cadeia integralmente. Para recuperar, o dono roda `ads-daemon recover-audit`, que mostra o plano, e o aplica com `--confirm`.
+- **O que falta.** Backup e restauração testada (P5). Quem escreve no arquivo pode remover os gatilhos e alterar linhas; sem a chave não recalcula a cadeia, e a abertura confere a âncora para detectar alterações no fim do log, nos registros de chaves e nos artefatos de handoff. A abertura também inspeciona o esquema e verifica a cadeia integralmente. Para recuperar, o dono roda `ads-daemon recover-audit`, que mostra o plano, e o aplica com `--confirm`.
 
 ## Atualização e privilégio
 
@@ -329,7 +329,7 @@ Estado da mitigação, em cada risco:
 - **Teto.** `remote.transport = none` por padrão, decidido na ADR 0008; o parâmetro ainda não existe em `defaults/`.
 - **Mitigação existente (decidida, não implementada).** [ADR 0008](adr/0008-relay-worker-as-first-remote-transport.md): cifra de ponta a ponta, comandos assinados pelo aparelho, relé na conta do próprio usuário. Schemas `relay.envelope` e `relay.device`; a API local recusa `origin: "remote"` (ADR 0020).
 - **Plano B.** Trocar de transporte (condição de reversão da ADR 0008).
-- **O que falta.** O adaptador do relé tem transporte por WebSocket e confere endereço e tamanho sem abrir o texto cifrado; faltam o relé publicado, a inscrição do aparelho e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor.
+- **O que falta.** O adaptador do relé tem transporte por WebSocket e confere endereço e tamanho sem abrir o texto cifrado; faltam o relé publicado, a inscrição do aparelho e a ligação no daemon. A [sessão cifrada](../crates/e2e/README.md) ainda não tem acordo de chaves nem consumidor; a [chave estática da máquina](../crates/core/src/pairing_key.rs) já é criada e lida só no cofre do sistema.
 
 ### Cliente remoto adulterado pelo Worker
 
@@ -485,9 +485,9 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Impacto.** Configuração perdida, revisão feita sobre saída incompleta ou código de terceiro lendo saída restrita.
 - **Dono.** Mantenedor e o módulo `compaction` do `ads-adapter-fs`.
 - **Teto.** Um arquivo por chamada, fora das pastas das ferramentas e das contas; desligada para todos os papéis por padrão.
-- **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora; o [programa do hook](../crates/adapters/claude/README.md#hook-de-compactação-de-saída) a consulta a cada comando e, na dúvida, deixa o comando como está.
+- **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora; o [programa do hook](../crates/adapters/claude/README.md#hook-de-compactação-de-saída) a consulta a cada comando e, na dúvida, deixa o comando como está. O comando reescrito mantém o original como subcomando, para as regras de negar e de perguntar do usuário continuarem valendo; o hash do compactador é conferido a cada uso.
 - **Plano B.** Desfazer pelo recibo ou restaurar a cópia `.antes-AAAA-MM-DD` à mão.
-- **O que falta.** Repetir no comando que liga a opção as regras de permissão do usuário para o comando reescrito; conferir o hash do compactador a cada uso, não só ao ligar; conferir numa sessão real a resposta do hook sem `permissionDecision` e se `env` chega ao compactador; juntar os tamanhos de saída por sessão e entregá-los a `output_measurement` (o cálculo antes e depois já existe, sem quem o chame).
+- **O que falta.** Conferir numa sessão real que as regras de negar e de perguntar valem para o comando reescrito, como a ferramenta documenta, e se `env` chega ao compactador; medir sessões reais antes e depois com o [registro da medição](../crates/adapters/fs/README.md#medição-do-tamanho-das-saídas) (o comando `record-sizes` o registra, desligado por padrão).
 
 ## Repositório e processo
 

@@ -11,9 +11,11 @@ use std::{
 use ads_contracts::RecordUpdateManifestV1;
 
 pub(crate) use crate::journal::Outcome;
+#[cfg(all(windows, test))]
+use crate::shortcuts::REPLACING;
 use crate::{
     first_run::{self, Ensured, StatusSource, ToolState},
-    install::{self, Placed, ProductRoot},
+    install::{self, Placed, PointerTarget, ProductRoot},
     installer_config::InstallerConfig,
     journal,
     plan::UserEnv,
@@ -28,10 +30,6 @@ pub(crate) const CONSENT_FLAG: &str = "--consent";
 pub(crate) const PACKAGE_STEP: &str = "install_package";
 /// Places the launcher of the package in the product root; its detail is the digest of the file.
 pub(crate) const LAUNCHER_STEP: &str = "root_launcher";
-/// Journal detail of a shortcut about to be removed and created again. While it is the latest
-/// line of the step, a missing shortcut is an unfinished repair and not a user's deletion.
-#[cfg(windows)]
-const REPLACING: &str = "replacing a shortcut whose target does not exist";
 /// Ids of the read-only status queries: `tool_status:<tool>`.
 pub(crate) const TOOL_STEP_PREFIX: &str = "tool_status:";
 /// Id of the read-only PowerShell readiness check.
@@ -200,7 +198,8 @@ pub(crate) fn require_consent(consent: bool) -> Result<(), String> {
 
 /// The steps the journal in `root` records as completed; none before the folder or the file
 /// exists. A journal that cannot be trusted, or that completed a step outside `steps`, is an
-/// error. Creates and changes nothing.
+/// error; a last record cut in the middle of its write counts as not written. Creates and changes
+/// nothing.
 fn recorded_progress(
     root: &Path,
     file: &str,
@@ -208,7 +207,7 @@ fn recorded_progress(
     shortcuts: &ShortcutPlan,
 ) -> Result<Vec<String>, String> {
     let completed = match journal::open(root) {
-        Ok(dir) => journal::completed(&dir, file),
+        Ok(dir) => journal::resumable_completed(&dir, file),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
         Err(error) => Err(error),
     }
@@ -388,6 +387,8 @@ pub(crate) struct CheckedPackage {
     pub(crate) manifest: RecordUpdateManifestV1,
     pub(crate) source: PathBuf,
     pub(crate) limits: PackageLimits,
+    /// The installation journal of the product root.
+    pub(crate) journal: FileJournal,
 }
 
 impl CheckedPackage {
@@ -406,6 +407,27 @@ impl CheckedPackage {
                 install::copy_package(&self.manifest, &self.source, staging, self.limits)
             })
     }
+
+    /// Makes `version` current and records it. The journal stays locked from the read of the
+    /// version being replaced to that record, so no other activation can come in between.
+    fn activate(&self, version: &str) -> Result<Outcome, String> {
+        let journal_error = |error| journal_error_message(&error);
+        let dir = journal::open(&self.journal.folder).map_err(journal_error)?;
+        let mut locked = journal::Locked::open(&dir, &self.journal.file).map_err(journal_error)?;
+        record_replaced_version(self, &mut locked)?;
+        // Interrupted after the switch but before the journal line: nothing is left to do.
+        let installed = self.product.is_installed_current(version);
+        let outcome = if installed.map_err(|error| error.to_string())? {
+            Outcome::AlreadyDone
+        } else {
+            self.install().map_err(|error| error.to_string())?;
+            Outcome::Done
+        };
+        locked
+            .append_entry(PACKAGE_STEP, outcome, Some(version))
+            .map_err(journal_error)?;
+        Ok(outcome)
+    }
 }
 
 /// Runs the folder steps and installs the checked package.
@@ -414,8 +436,8 @@ pub(crate) struct PackageRunner(pub(crate) CheckedPackage, pub(crate) FolderRunn
 impl Runner for PackageRunner {
     fn run(&mut self, step: &Step) -> Result<Outcome, String> {
         let package = &self.0;
-        let version = match &step.kind {
-            StepKind::InstallPackage(version) => version,
+        match &step.kind {
+            StepKind::InstallPackage(version) => package.activate(version),
             StepKind::PlaceLauncher(version) => {
                 let placed = package.product.place_launcher(version, true);
                 let (outcome, digest) = match placed.map_err(|error| error.to_string())? {
@@ -426,22 +448,10 @@ impl Runner for PackageRunner {
                     None => return Err("the installed version has no launcher".into()),
                 };
                 self.1.placed = Some(digest);
-                return Ok(outcome);
+                Ok(outcome)
             }
-            _ => return self.1.run(step),
-        };
-        // Interrupted after the switch but before the journal line: nothing is left to do.
-        if package
-            .product
-            .is_installed_current(version)
-            .map_err(|e| e.to_string())?
-        {
-            return Ok(Outcome::AlreadyDone);
+            _ => self.1.run(step),
         }
-        package
-            .install()
-            .map(|()| Outcome::Done)
-            .map_err(|error| error.to_string())
     }
 
     fn still_valid(&mut self, step: &Step) -> bool {
@@ -466,6 +476,48 @@ impl Runner for PackageRunner {
             StepKind::PlaceLauncher(_) => self.1.placed.clone(),
             _ => self.1.detail(step),
         }
+    }
+}
+
+/// Records `current`, the version the pointer names, unless it is the latest completion already.
+/// Called before the pointer moves, so a rollback can return to an activation that stopped before
+/// its journal line.
+pub(crate) fn record_current(locked: &mut journal::Locked, current: &str) -> io::Result<()> {
+    if locked.completed_detail(PACKAGE_STEP).flatten() == Some(current) {
+        return Ok(());
+    }
+    locked.append_entry(PACKAGE_STEP, Outcome::AlreadyDone, Some(current))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once between reading the version to be replaced and recording it.
+    pub(crate) static AFTER_CURRENT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `record_current` before a package replaces another version. A version that is missing or
+/// damaged is never recorded as active; one that cannot be checked now stops the step.
+fn record_replaced_version(
+    package: &CheckedPackage,
+    locked: &mut journal::Locked,
+) -> Result<(), String> {
+    let unreadable = |error| format!("current version cannot be checked: {error}");
+    let product = &package.product;
+    let PointerTarget::Named(current) = product.pointer_target().map_err(unreadable)? else {
+        return Ok(());
+    };
+    if current == package.manifest.build.as_str() {
+        return Ok(());
+    }
+    #[cfg(test)]
+    if let Some(hook) = AFTER_CURRENT_READ.take() {
+        hook();
+    }
+    match product.check_activated(&current) {
+        Ok(()) => record_current(locked, &current).map_err(|error| journal_error_message(&error)),
+        Err(error) if install::is_damaged(&error) => Ok(()),
+        Err(error) => Err(unreadable(error)),
     }
 }
 
@@ -505,6 +557,10 @@ pub(crate) fn check_package(
         manifest,
         source: request.root,
         limits: request.limits,
+        journal: FileJournal {
+            folder: data.join(&config.install_dir_relative),
+            file: config.apply_journal_file.clone(),
+        },
     })
 }
 
@@ -516,6 +572,12 @@ pub(crate) struct FileJournal {
 
 impl Journal for FileJournal {
     fn record(&mut self, result: &StepResult) -> io::Result<()> {
+        // `CheckedPackage::activate` records its own completion under the lock it activates with.
+        if result.id == PACKAGE_STEP
+            && matches!(result.outcome, Outcome::Done | Outcome::AlreadyDone)
+        {
+            return Ok(());
+        }
         let dir = journal::open(&self.folder)?;
         journal::append(
             &dir,
@@ -603,17 +665,16 @@ fn apply_shortcut(
     }
     let failed =
         |detail: &str| journal::append(dir, file, &link.step_id(), Outcome::Failed, Some(detail));
-    failed(REPLACING).map_err(win::StepError::Journal)?;
+    let marker = win::replacement_marker(link).map_err(|reason| win::StepError::Step {
+        reason,
+        journal: None,
+    })?;
+    failed(&marker).map_err(win::StepError::Journal)?;
     win::remove(link, dir, file).map_err(|reason| win::StepError::Step {
-        journal: failed(&reason.to_string()).err(),
+        journal: failed(&win::removal_failure(link, &reason.to_string())).err(),
         reason,
     })?;
-    let created = win::apply(link, dir, file);
-    if matches!(created, Err(win::StepError::Step { .. })) {
-        // The creation recorded its own failure; the replacement is still unfinished.
-        failed(REPLACING).map_err(win::StepError::Journal)?;
-    }
-    created
+    win::apply(link, dir, file)
 }
 
 #[cfg(windows)]
@@ -623,8 +684,9 @@ fn points_nowhere(link: &crate::shortcuts::Shortcut) -> bool {
             .is_some_and(|target| crate::doctor::target_present(&target) == Some(false))
 }
 
-/// Whether an update repairs this shortcut: the installer created it, and it either points
-/// nowhere or is missing because an earlier replacement did not finish.
+/// Whether an update repairs this shortcut: the installer created it, and it points nowhere, is
+/// missing because an earlier replacement did not finish, or was created by a run that stopped
+/// before recording it.
 #[cfg(windows)]
 fn needs_repair(
     link: &crate::shortcuts::Shortcut,
@@ -632,36 +694,18 @@ fn needs_repair(
     file: &str,
 ) -> io::Result<bool> {
     let step = link.step_id();
-    if journal::Locked::open(dir, file)?
-        .receipts(&step)
-        .next()
-        .is_none()
-    {
+    // Every check reads the same journal, under the same lock.
+    let journal = journal::Locked::open(dir, file)?;
+    if crate::shortcuts::win::awaits_receipt(link, &journal)? {
+        return Ok(true);
+    }
+    if journal.receipts(&step).next().is_none() {
         return Ok(false);
     }
-    let unfinished = latest_detail(dir, file, &step)?.as_deref() == Some(REPLACING)
+    let unfinished = crate::shortcuts::win::replacing_here(link, &journal)?
         && link.target.is_file()
-        && std::fs::symlink_metadata(&link.path)
-            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        && link.is_missing();
     Ok(unfinished || points_nowhere(link))
-}
-
-/// The detail of the latest line of `step`, whatever its outcome, in a journal already checked.
-#[cfg(windows)]
-fn latest_detail(
-    dir: &ads_private_dir::ControlDir,
-    file: &str,
-    step: &str,
-) -> io::Result<Option<String>> {
-    let text = io::read_to_string(dir.open_private_file(file)?)?;
-    let mut latest = None;
-    for line in text.lines() {
-        let entry: serde_json::Value = serde_json::from_str(line)?;
-        if entry["step"] == step {
-            latest = entry["detail"].as_str().map(str::to_owned);
-        }
-    }
-    Ok(latest)
 }
 
 /// What an update adds to an installation made before the launcher had its place in the product
@@ -690,6 +734,7 @@ pub(crate) fn repair_start(env: UserEnv, protected: &[PathBuf]) -> Result<Vec<St
         .map_err(|error| error.to_string())?;
     let mut lines = Vec::new();
     let dir = journal::open(product.path()).map_err(|error| error.to_string())?;
+    journal::recover(&dir, file).map_err(|error| journal_error_message(&error))?;
     let record = match placed {
         Some(Placed::Written(digest)) => Some((Outcome::Done, digest)),
         Some(Placed::Unchanged(digest) | Placed::Kept(digest)) => {
@@ -712,7 +757,9 @@ pub(crate) fn repair_start(env: UserEnv, protected: &[PathBuf]) -> Result<Vec<St
             .unwrap_or_default();
         for link in &shortcuts.shortcuts {
             let id = link.step_id();
-            if needs_repair(link, &dir, file).map_err(|error| error.to_string())? {
+            let wanted = needs_repair(link, &dir, file)
+                .map_err(|error| format!("step {id} cannot be checked: {error}"))?;
+            if wanted {
                 let outcome = apply_shortcut(link, &dir, file)
                     .map_err(|error| format!("step {id} failed: {error:?}"))?;
                 lines.push(format!("{id}: {}", outcome.label()));
@@ -783,20 +830,36 @@ pub(crate) fn run_install_with(
         steps = with_package(steps, package.manifest.build.as_str(), launcher.is_some());
     }
     let mut completed = recorded_progress(&root, &config.apply_journal_file, &steps, &shortcuts)?;
+    if !dry_run {
+        match journal::open(&root) {
+            Ok(dir) => journal::recover(&dir, &config.apply_journal_file)
+                .map_err(|error| journal_error_message(&error))?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    let recorded = |step: &str| {
+        journal::open(&root)
+            .and_then(|dir| journal::resumable_details(&dir, &config.apply_journal_file, step))
+            .map_err(|error| {
+                format!("installation progress cannot be read, nothing was changed: {error}")
+            })
+    };
     // Uninstall needs the digest of the launcher, so the step is done only once that is recorded.
     if let Some(digest) = &launcher
         && completed.iter().any(|step| step == LAUNCHER_STEP)
+        && !recorded(LAUNCHER_STEP)?.contains(digest)
     {
-        let recorded = journal::open(&root)
-            .and_then(|dir| {
-                journal::completion_details(&dir, &config.apply_journal_file, LAUNCHER_STEP)
-            })
-            .map_err(|error| {
-                format!("installation progress cannot be read, nothing was changed: {error}")
-            })?;
-        if !recorded.contains(digest) {
-            completed.retain(|step| step != LAUNCHER_STEP);
-        }
+        completed.retain(|step| step != LAUNCHER_STEP);
+    }
+    // A rollback needs every version that became current, so the completion of another one is not
+    // enough.
+    if let Some(package) = &package
+        && completed.iter().any(|step| step == PACKAGE_STEP)
+        && recorded(PACKAGE_STEP)?.last().map(String::as_str)
+            != Some(package.manifest.build.as_str())
+    {
+        completed.retain(|step| step != PACKAGE_STEP);
     }
     let sources = if dry_run {
         Vec::new()

@@ -31,6 +31,9 @@ close_retry_ms = 1000
 # desktop recebe; padrao 4 MiB, que comporta oito registros no teto padrao de efeitos do executor
 # (`max_effects_bytes`, 512 KiB).
 approval_list_max_bytes = 4194304
+# Validade, em segundos, do codigo de pareamento mostrado com `--pairing-code`. Aceita de 30 a 600;
+# `--pairing-code-seconds` prevalece sobre este valor.
+pairing_code_seconds = 300
 # Tamanho do terminal, em colunas e linhas, da sessão em que uma tarefa da fila roda. O contrato
 # de `session.open` aceita de 1 a 1000 em cada eixo.
 queue_session_cols = 120
@@ -40,6 +43,13 @@ queue_session_rows = 32
 # uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host de
 # terminal sem vaga, que recusou o pedido ou ainda abrindo a sessão. De 1 a 300000.
 queue_retry_ms = 1000
+
+# Tentativas de um despacho da fila ou da recuperação após reinício que falhou por outro erro, contando
+# a primeira; depois da última, o trabalho fica parado e `queue.get` mostra `halted`. De 1 a 100.
+queue_failure_attempts = 5
+# Teto, em milissegundos, da espera entre essas tentativas: ela começa em `queue_retry_ms` e dobra a
+# cada falha. De 1 a 300000.
+queue_failure_retry_max_ms = 30000
 
 # Quando digitar o texto da tarefa na sessão aberta para ela: depois de a saída da ferramenta ficar
 # `queue_text_quiet_ms` milissegundos parada, ou, no máximo, `queue_text_max_wait_ms` depois do início

@@ -18,3 +18,8 @@ oversized_room_bytes = 1048576
 # entregue são descartados e contados, nunca guardados. Menor limita a memória de cada leitura;
 # maior esvazia a caixa de mensagens em menos idas ao relé.
 max_frames_per_receive = 64
+
+# Se um aparelho remoto pode pedir a resposta a uma aprovação pendente (approval.answer). O padrão é
+# false: o aparelho só cria e para filas. Ligar não autoriza a resposta; assinatura, validade e a
+# aprovação pendente continuam a ser conferidas pelo núcleo.
+allow_approvals = false

@@ -706,6 +706,9 @@ struct StubQueue {
     restore_failures: std::sync::atomic::AtomicUsize,
     session_failures: std::sync::atomic::AtomicUsize,
     reconciled: std::sync::atomic::AtomicUsize,
+    /// Errors outside storage the next dispatches and recovery reads answer with.
+    broken_dispatches: std::sync::atomic::AtomicUsize,
+    broken_recoveries: std::sync::atomic::AtomicUsize,
     /// While set, `start` waits for the test to drop the sender.
     start_gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     /// While set, each `add` waits for one message of the test.
@@ -749,7 +752,11 @@ impl StubQueue {
             return Ok(false);
         }
         let mut ended = running.take().unwrap();
-        ended.state = CommonQueueTaskStateV1::Cancelled;
+        ended.state = match &end {
+            End::Outcome(TaskOutcome::Succeeded) => CommonQueueTaskStateV1::Review,
+            End::Outcome(_) => CommonQueueTaskStateV1::Failed,
+            End::Recovery(state, _) => *state,
+        };
         self.ended.lock().unwrap().push(ended);
         let mut finished = self.finished.lock().unwrap();
         finished.push((task.as_str().to_owned(), end));
@@ -757,6 +764,9 @@ impl StubQueue {
     }
 }
 impl QueueControl for StubQueue {
+    fn served_id(&self) -> Option<CommonIdV1> {
+        Some(queue_01())
+    }
     fn add(
         &self,
         _: &LocalSession,
@@ -780,7 +790,7 @@ impl QueueControl for StubQueue {
         _: &LocalSession,
         _: &CommonIdV1,
     ) -> Result<ads_contracts::CommandQueueGetResponseV3Result, ApiError> {
-        Err(ApiError::QueueNotConfigured)
+        Ok(serde_json::from_value(json!({"queue_id": "queue-01", "state": "enabled", "policy": null, "tasks": [], "more_tasks": false})).unwrap())
     }
     fn start(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<(), ApiError> {
         if let Some(gate) = self.start_gate.lock().unwrap().take() {
@@ -807,6 +817,13 @@ impl QueueControl for StubQueue {
         {
             return Err(ApiError::StorageBusy);
         }
+        if self
+            .broken_dispatches
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::Invalid);
+        }
         let mut running = self.running.lock().unwrap();
         if !self.enabled.load(SeqCst) || running.is_some() {
             return Ok(None);
@@ -830,6 +847,13 @@ impl QueueControl for StubQueue {
             .is_ok()
         {
             return Err(ApiError::StorageBusy);
+        }
+        if self
+            .broken_recoveries
+            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .is_ok()
+        {
+            return Err(ApiError::Invalid);
         }
         self.reconciled.fetch_add(1, SeqCst);
         let mut tasks = self.ended.lock().unwrap().clone();
@@ -1119,22 +1143,29 @@ async fn open_by_hand_after_the_turn_is_counted(pending: bool) {
     let (port, token) = address(&api);
     let service = tokio::spawn(api.run());
     let mut owner = authenticate(port, &token).await;
-    let mut other = authenticate(port, &token).await;
     let mut by_hand = authenticate(port, &token).await;
     turn.hold();
-    let started = tokio::spawn(async move { queue_command(&mut owner, "queue.start").await });
+    // Every connection stays open: the end of one would be one more event of the loop.
+    let started = tokio::spawn(async move {
+        let reply = queue_command(&mut owner, "queue.start").await;
+        (owner, reply)
+    });
     until(|| hooks.queued_commands() == 1).await;
     let mut sent = 1;
-    let added =
-        pending.then(|| tokio::spawn(async move { queue_command(&mut other, "queue.add").await }));
+    let mut added = None;
     if pending {
+        let mut other = authenticate(port, &token).await;
+        added = Some(tokio::spawn(async move {
+            queue_command(&mut other, "queue.add").await
+        }));
         sent += 1;
         until(|| hooks.queued_commands() == sent).await;
     }
     drop(start);
     let counted = timeout(Duration::from_secs(30), turn.reached.notified());
     counted.await.expect("the first task did not fail");
-    assert_eq!(started.await.unwrap()["result"]["accepted"], true);
+    let (_owner, started) = started.await.unwrap();
+    assert_eq!(started["result"]["accepted"], true);
     let opened = tokio::spawn(async move {
         let id = new_id().unwrap();
         let open = json!({"jsonrpc": "2.0", "id": id, "method": "session.open", "params": open_by_hand("by-hand")});
@@ -1146,10 +1177,13 @@ async fn open_by_hand_after_the_turn_is_counted(pending: bool) {
         serde_json::from_str::<Value>(reply.to_text().unwrap()).unwrap()
     });
     until(|| hooks.queued_commands() == sent + 1).await;
+    // The waiting commands are the only ready event of the loop: if it may read the open, it does
+    // so before the second task starts.
     turn.release();
-    // The loop admits a connection only after it read every command it may read.
-    authenticate(port, &token).await;
     if let Some(added) = added {
+        // The pending change keeps the turn from ending, so by the end of a login the loop has
+        // read every command it may read, whichever it took first.
+        authenticate(port, &token).await;
         assert!(!added.is_finished(), "the change is still pending");
         drop(add);
         assert_eq!(added.await.unwrap()["result"]["accepted"], true);
@@ -1492,6 +1526,166 @@ async fn restart_recovery_is_tried_again_after_a_storage_error() {
 }
 
 #[tokio::test]
+async fn a_dispatch_that_fails_outside_storage_is_tried_again() {
+    let (mut api, _backend, host, peer) = fake_service_with("queue_retry_ms = 10").await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .broken_dispatches
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    assert_eq!(api.service.waiting_queues, [queue_01()]);
+    let service = tokio::spawn(api.run());
+    until(|| session_ids(&host) == ["queue:task-0-1"]).await;
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_recovery_that_fails_outside_storage_is_tried_again() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    queue
+        .broken_recoveries
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (api, _backend, _host, peer) = fake_service_with("queue_retry_ms = 10").await;
+    let mut api = api.with_queue(queue.clone());
+    api.service.settle_runs().await.unwrap();
+    assert!(api.service.reconcile_pending, "the task is not settled yet");
+    let service = tokio::spawn(api.run());
+    // The host never had its session: the recovery ends the running task.
+    until(|| !queue.finished().is_empty()).await;
+    service.abort();
+    peer.abort();
+}
+
+/// `queue.get` until it shows halted work, and what it shows.
+async fn halted_work(ws: &mut tokio_tungstenite::WebSocketStream<TcpStream>) -> Value {
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let reply = queue_command(ws, "queue.get").await;
+            if let Some(halted) = reply["result"].get("halted") {
+                return halted.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the work never halted")
+}
+
+const QUICK_FAILURES: &str =
+    "queue_retry_ms = 1\nqueue_failure_retry_max_ms = 2\nqueue_failure_attempts = 3";
+
+#[tokio::test]
+async fn a_dispatch_that_keeps_failing_halts_until_the_queue_starts_again() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let (api, _backend, host, peer) = fake_service_with(QUICK_FAILURES).await;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue.broken_dispatches.store(100, SeqCst);
+    let mut api = api.with_queue(queue.clone());
+    api.service.reconcile_pending = false;
+    api.service.dispatch_queue(&queue_01(), None).await.unwrap();
+    let (port, token) = address(&api);
+    let service = tokio::spawn(api.run());
+    let mut ws = authenticate(port, &token).await;
+    let halted = halted_work(&mut ws).await;
+    assert_eq!(
+        halted,
+        json!({"stage": "dispatch", "code": ApiError::Invalid.code()})
+    );
+    assert_eq!(queue.broken_dispatches.load(SeqCst), 97, "three attempts");
+    queue_command(&mut ws, "queue.start").await;
+    until(|| queue.broken_dispatches.load(SeqCst) == 94).await;
+    assert_eq!(halted_work(&mut ws).await, halted);
+    assert_eq!(
+        queue.broken_dispatches.load(SeqCst),
+        94,
+        "three new attempts"
+    );
+    queue.broken_dispatches.store(0, SeqCst);
+    queue_command(&mut ws, "queue.start").await;
+    until(|| session_ids(&host) == ["queue:task-0-1"]).await;
+    let reply = queue_command(&mut ws, "queue.get").await;
+    assert!(reply["result"].get("halted").is_none(), "{reply}");
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_recovery_that_keeps_failing_halts_and_starts_nothing() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a"), Some("tool-a")]);
+    queue.dispatch_next(&queue_01()).unwrap().unwrap();
+    queue.broken_recoveries.store(100, SeqCst);
+    let (api, _backend, host, peer) = fake_service_with(QUICK_FAILURES).await;
+    let api = api.with_queue(queue.clone());
+    let (port, token) = address(&api);
+    let service = tokio::spawn(api.run());
+    let mut ws = authenticate(port, &token).await;
+    let halted = halted_work(&mut ws).await;
+    assert_eq!(
+        halted,
+        json!({"stage": "recovery", "code": ApiError::Invalid.code()})
+    );
+    assert_eq!(queue.broken_recoveries.load(SeqCst), 97, "three attempts");
+    queue_command(&mut ws, "queue.start").await;
+    until(|| queue.broken_recoveries.load(SeqCst) == 94).await;
+    assert_eq!(halted_work(&mut ws).await, halted);
+    assert_eq!(
+        queue.broken_recoveries.load(SeqCst),
+        94,
+        "three new attempts"
+    );
+    assert!(queue.finished().is_empty() && host.sessions().is_empty());
+    assert_eq!(queue.queued(), 1);
+    queue.broken_recoveries.store(0, SeqCst);
+    queue_command(&mut ws, "queue.start").await;
+    until(|| !queue.finished().is_empty()).await;
+    let reply = queue_command(&mut ws, "queue.get").await;
+    assert!(reply["result"].get("halted").is_none(), "{reply}");
+    service.abort();
+    peer.abort();
+}
+
+#[tokio::test]
+async fn a_recovery_failure_before_any_task_is_read_logs_the_served_queue() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .broken_recoveries
+        .store(1, std::sync::atomic::Ordering::SeqCst);
+    let (api, _backend, _host, peer) = fake_service().await;
+    let mut api = api.with_queue(queue);
+    api.service.reconcile().await.unwrap();
+    let line = api.service.failures.1.lock().unwrap().clone();
+    assert!(line.contains("queue=queue-01 task=- "), "{line}");
+    peer.abort();
+}
+
+#[tokio::test]
+async fn starting_the_queue_resets_a_recovery_that_is_due_again() {
+    let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
+    queue
+        .broken_recoveries
+        .store(100, std::sync::atomic::Ordering::SeqCst);
+    let (api, _backend, _host, peer) = fake_service_with(QUICK_FAILURES).await;
+    let mut api = api.with_queue(queue);
+    let later = || Instant::now() + Duration::from_secs(60);
+    api.service.reconcile().await.unwrap();
+    api.service.failures.wake(later());
+    api.service.retry_halted(&queue_01());
+    for _ in 0..2 {
+        api.service.reconcile().await.unwrap();
+        api.service.failures.wake(later());
+    }
+    assert!(api.service.failures.halted(&queue_01()).is_none());
+    api.service.reconcile().await.unwrap();
+    assert!(api.service.failures.halted(&queue_01()).is_some());
+    peer.abort();
+}
+
+#[tokio::test]
 async fn closing_a_task_session_settles_its_run() {
     let (mut api, _backend, _host, peer) = fake_service().await;
     let queue = StubQueue::with_tasks(true, &[Some("tool-a")]);
@@ -1648,28 +1842,42 @@ async fn a_refused_list_is_looked_at_again_by_the_deadline() {
     service.abort();
 }
 
-/// Recovers a task on a silent host, with a limit of 1 s and a retry of 300 s, while `queue` fails
-/// one storage access. Returns when the task ended.
-async fn cancelled_after(queue: Arc<StubQueue>) -> Duration {
+/// Checks on the paused clock that `done` turns true at `due`: not 1 ms before, the step of the
+/// timers, and no later than 1 ms after, when all the work of `due` has run.
+async fn turns_true_at(due: Instant, done: impl Fn() -> bool) {
+    let step = Duration::from_millis(1);
+    tokio::time::sleep_until(due - step).await;
+    assert!(!done(), "before the due time");
+    tokio::time::sleep_until(due + step).await;
+    assert!(done(), "after the due time");
+}
+
+/// Recovers a task on a silent host, with a limit of 1 s and a retry of 300 s. Returns the running
+/// service, the host side to keep open and the start.
+async fn recover_on_a_silent_host(
+    queue: &Arc<StubQueue>,
+) -> (
+    tokio::task::JoinHandle<Result<(), ApiError>>,
+    tokio::io::DuplexStream,
+    Instant,
+) {
     queue.dispatch_next(&queue_01()).unwrap().unwrap();
-    let (api, _far) = hand_driven_service().await;
+    let (api, far) = hand_driven_service().await;
     let mut api = api.with_queue(queue.clone());
     api.service.config.queue_retry_ms = 300_000;
     let started = Instant::now();
-    let service = tokio::spawn(api.run());
-    while queue.finished().is_empty() {
-        assert!(
-            started.elapsed() < Duration::from_secs(900),
-            "it never ended"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    let ended = started.elapsed();
+    (tokio::spawn(api.run()), far, started)
+}
+
+/// Lets 900 s more pass: the task ended once and the service still runs.
+async fn stays_cancelled(
+    queue: &StubQueue,
+    service: tokio::task::JoinHandle<Result<(), ApiError>>,
+) {
     tokio::time::sleep(Duration::from_secs(900)).await;
     assert_eq!(queue.finished(), [host_unconfirmed("task-0")]);
     assert!(!service.is_finished());
     service.abort();
-    ended
 }
 
 #[tokio::test(start_paused = true)]
@@ -1679,14 +1887,16 @@ async fn a_silent_host_ends_the_wait_of_an_earlier_storage_error() {
     stub.host_confirm = Some(Duration::from_secs(1));
     // The first access to the task, right after the request to the host.
     stub.restore_failures = 1.into();
-    let ended = cancelled_after(queue.clone()).await;
+    let (service, _far, started) = recover_on_a_silent_host(&queue).await;
+    let silence = started + Duration::from_secs(1);
+    turns_true_at(silence, || !queue.finished().is_empty()).await;
     assert_eq!(
         queue
             .restore_failures
             .load(std::sync::atomic::Ordering::SeqCst),
         0
     );
-    assert!((1..300).contains(&ended.as_secs()), "{ended:?}");
+    stays_cancelled(&queue, service).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1696,8 +1906,14 @@ async fn a_storage_error_after_the_silence_waits_for_the_retry() {
     stub.host_confirm = Some(Duration::from_secs(1));
     // Only the write of the end meets it, and that one comes with the silence.
     stub.finish_failures = 1.into();
-    let ended = cancelled_after(queue).await;
-    assert!((301..600).contains(&ended.as_secs()), "{ended:?}");
+    let (service, _far, started) = recover_on_a_silent_host(&queue).await;
+    let silence = started + Duration::from_secs(1);
+    let failures = &queue.finish_failures;
+    let failed = || failures.load(std::sync::atomic::Ordering::SeqCst) == 0;
+    turns_true_at(silence, failed).await;
+    let retry = silence + Duration::from_secs(300);
+    turns_true_at(retry, || !queue.finished().is_empty()).await;
+    stays_cancelled(&queue, service).await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1741,6 +1957,8 @@ async fn a_restart_fails_the_task_whose_session_ended_and_closes_it() {
             End::Recovery(CommonQueueTaskStateV1::Failed, None)
         )]
     );
+    let ended = queue.started_tasks().unwrap().remove(0);
+    assert_eq!(ended.state, CommonQueueTaskStateV1::Failed);
     let closed = api.service.leftovers.join_next().await;
     closed.unwrap().unwrap().unwrap();
     assert!(host.sessions().is_empty(), "its slot on the host is free");
@@ -2522,3 +2740,129 @@ async fn a_leftover_session_still_being_opened_is_closed_first() {
 }
 
 mod queue_text;
+
+/// Lists an entry that the server-message contract refuses.
+struct RefusedApprovals;
+impl ApprovalControl for RefusedApprovals {
+    fn pending(&self, _: &LocalSession) -> Result<crate::approvals::Pending, ApiError> {
+        Ok(crate::approvals::Pending {
+            approvals: vec![json!({"private": "payload-sentinel"})],
+            more: false,
+            unreadable: 0,
+        })
+    }
+    fn answer(
+        &self,
+        _: &LocalSession,
+        _: &ads_contracts::CommandApprovalAnswerV1Params,
+        _: &str,
+    ) -> Result<bool, ApiError> {
+        Err(ApiError::ApprovalNotConfigured)
+    }
+    fn close(
+        &self,
+        _: &LocalSession,
+        _: &ads_contracts::CommandApprovalCloseV1Params,
+        _: &str,
+    ) -> Result<bool, ApiError> {
+        Err(ApiError::ApprovalNotConfigured)
+    }
+}
+
+// The single-thread runtime keeps the connection tasks on this thread, where `seen` reads.
+#[tokio::test]
+async fn a_connection_ending_with_an_error_is_logged_without_its_payload() {
+    let (api, _backend, _host, peer) = fake_service().await;
+    let api = api.with_approvals(Arc::new(RefusedApprovals));
+    let port = api.port().unwrap();
+    let token = api
+        .launch_url()
+        .unwrap()
+        .split_once("&token=")
+        .unwrap()
+        .1
+        .to_owned();
+    let running = tokio::spawn(api.run());
+    let list = json!({"jsonrpc": "2.0", "id": "01ARZ3NDEKTSV4RRFFQ69G5FAC", "method": "approval.list", "params": {"_meta": {"origin": "local", "idempotency_key": "01ARZ3NDEKTSV4RRFFQ69G5FAC"}}});
+    for _ in 0..2 {
+        let mut ws = authenticate(port, &token).await;
+        ws.send(Message::Text(list.to_string().into()))
+            .await
+            .unwrap();
+        let end = timeout(Duration::from_secs(5), ws.next()).await.unwrap();
+        assert!(!matches!(end, Some(Ok(Message::Text(_)))), "{end:?}");
+    }
+    let expected = |count| {
+        format!(
+            "local connection failed: Invalid; contract urn:ads:contract:local-api.server-message:14; method approval.list; count {count}"
+        )
+    };
+    timeout(Duration::from_secs(5), async {
+        while crate::diagnostic::seen().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("no record of the failed connections");
+    assert_eq!(crate::diagnostic::seen(), [expected(1), expected(2)]);
+    running.abort();
+    peer.abort();
+}
+
+/// The first golden request of `method`, as a paired device would send it.
+fn remote_request(method: &str) -> Value {
+    let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../contracts/golden/command.{method}.v1/valid"));
+    let first = std::fs::read_dir(&folder)
+        .unwrap_or_else(|error| panic!("{method}: {error}"))
+        .map(|entry| entry.unwrap().path())
+        .min()
+        .unwrap();
+    let mut request: Value = serde_json::from_slice(&std::fs::read(first).unwrap()).unwrap();
+    request["params"]["_meta"]["origin"] = json!("remote");
+    request["params"]["_meta"]["remote"] = json!({"device_id": "other", "signature": STANDARD.encode([0; 64]), "nonce": STANDARD.encode([0; 16]), "counter": 1, "expires_at": "2030-01-01T00:00:00Z"});
+    validate_command(request.clone()).unwrap_or_else(|error| panic!("{method}: {error}"));
+    request
+}
+
+#[tokio::test]
+async fn every_method_with_a_remote_origin_is_refused_before_dispatch() {
+    let (api, backend, _host, peer) = fake_service().await;
+    let port = api.port().unwrap();
+    let hooks = api.test_hooks();
+    let token = api
+        .launch_url()
+        .unwrap()
+        .split_once("&token=")
+        .unwrap()
+        .1
+        .to_owned();
+    let running = tokio::spawn(api.run());
+    let mut ws = authenticate(port, &token).await;
+    // `auth.hello` has no reply after the handshake: it ends the connection, so it goes last.
+    let (hello, methods) = METHODS.split_first().unwrap();
+    assert_eq!(*hello, "auth.hello");
+    for method in methods {
+        let request = remote_request(method);
+        ws.send(Message::Text(request.to_string().into()))
+            .await
+            .unwrap();
+        let reply = timeout(Duration::from_secs(5), ws.next()).await.unwrap();
+        let reply: Value =
+            serde_json::from_str(reply.unwrap().unwrap().to_text().unwrap()).unwrap();
+        assert_eq!(
+            reply,
+            response(&request["id"], Err(ApiError::Remote)),
+            "{method}"
+        );
+        assert_eq!(hooks.queued_commands(), 0, "{method} reached the service");
+    }
+    ws.send(Message::Text(remote_request(hello).to_string().into()))
+        .await
+        .unwrap();
+    let end = timeout(Duration::from_secs(5), ws.next()).await.unwrap();
+    assert!(!matches!(end, Some(Ok(Message::Text(_)))), "{end:?}");
+    assert!(backend.terminals().is_empty());
+    running.abort();
+    peer.abort();
+}

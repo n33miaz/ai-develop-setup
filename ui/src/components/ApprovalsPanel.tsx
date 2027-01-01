@@ -117,7 +117,7 @@ function RecordedEffects({ approval }: { approval: Approval }) {
   )
 }
 
-export function ApprovalsPanel({ api }: { api: Api }) {
+export function ApprovalsPanel({ api, readOnly = false }: { api: Api; readOnly?: boolean }) {
   const t = useT()
   const [page, setPage] = useState<Page>()
   const [confirming, setConfirming] = useState<string>()
@@ -174,7 +174,7 @@ export function ApprovalsPanel({ api }: { api: Api }) {
             <h2 id={summaryId}>
               <bdi>{visibleName(approval.summary)}</bdi>
             </h2>
-            {approvable && (
+            {!readOnly && approvable && (
               // Always takes its space, so the buttons below stay in place.
               <p className={styles.confirmation}>
                 <span id={confirmationId} role="status">
@@ -185,7 +185,7 @@ export function ApprovalsPanel({ api }: { api: Api }) {
             )}
             <RecordedEffects approval={approval} />
             {!approvable && <p>{t('approvals.blocked')}</p>}
-            {confirmingThis ? (
+            {readOnly ? null : confirmingThis ? (
               <div key="confirm" className={styles.picker}>
                 <button
                   autoFocus

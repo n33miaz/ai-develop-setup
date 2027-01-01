@@ -14,7 +14,9 @@ version = "0.0.0"
 dependencies = [
  "ads-contracts",
  "ads-core",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
@@ -37,7 +39,10 @@ version = "0.0.0"
 dependencies = [
  "ads-contracts",
  "ads-core",
+ "ads-private-dir",
+ "serde",
  "serde_json",
+ "sha2",
  "toml",
 ]
 
@@ -47,13 +52,26 @@ version = "0.0.0"
 dependencies = [
  "ads-contracts",
  "ads-core",
+ "serde",
  "serde_json",
+ "toml",
 ]
 
 [[package]]
 name = "ads-adapter-collectors"
 version = "0.0.0"
 dependencies = [
+ "ads-core",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
+name = "ads-adapter-copilot"
+version = "0.0.0"
+dependencies = [
+ "ads-contracts",
  "ads-core",
  "serde",
  "serde_json",
@@ -90,6 +108,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ads-adapter-qwen"
+version = "0.0.0"
+dependencies = [
+ "ads-contracts",
+ "ads-core",
+ "serde",
+ "serde_json",
+ "toml",
+]
+
+[[package]]
 name = "ads-adapter-relay"
 version = "0.0.0"
 dependencies = [
@@ -116,6 +145,7 @@ name = "ads-adapter-workspace"
 version = "0.0.0"
 dependencies = [
  "ads-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -144,6 +174,7 @@ version = "0.0.0"
 dependencies = [
  "ads-child-env",
  "ads-contracts",
+ "getrandom 0.4.4",
  "proptest",
  "pulldown-cmark",
  "serde",
@@ -160,6 +191,7 @@ dependencies = [
  "ads-adapter-api",
  "ads-adapter-claude",
  "ads-adapter-codex",
+ "ads-adapter-collectors",
  "ads-adapter-fs",
  "ads-adapter-vault",
  "ads-contracts",
@@ -821,7 +853,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d045de693cb712d0b22c6a64be5b953f67b3ce00ab5ad3dd5d8b441886ab8e1a"
 dependencies = [
  "quote",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2071,9 +2103,9 @@ dependencies = [
 
 [[package]]
 name = "libc"
-version = "0.2.191"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libdbus-sys"
@@ -3022,9 +3054,9 @@ dependencies = [
 
 [[package]]
 name = "rustix"
-version = "1.1.6"
+version = "1.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e5e76742e5294153d4dde1207dbec5bdd81eef6fabdc0d2118babadabfd858aa"
+checksum = "78fc28619c8989d5a51b5e9d2aa50debdfbb0ede0659b117f31a1bf800072f51"
 dependencies = [
  "bitflags 2.13.2",
  "errno",

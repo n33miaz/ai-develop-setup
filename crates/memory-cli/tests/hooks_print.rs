@@ -70,16 +70,26 @@ fn data_folder(fixture: &Fixture) -> PathBuf {
     data
 }
 
-/// The program where the installer puts it, which only the user can reach. On Unix another process
-/// writes the copy: a file written here may still be open in a process that another test starts.
+/// A copy of the program at `to`. On Unix another process writes it: a file written here may still
+/// be open in a process that another test starts.
+fn copy_program(to: &Path) {
+    #[cfg(unix)]
+    {
+        let copied = Command::new("cp").arg(PROGRAM).arg(to).status();
+        assert!(copied.unwrap().success());
+    }
+    #[cfg(windows)]
+    fs::copy(PROGRAM, to).unwrap();
+}
+
+/// The program where the installer puts it, which only the user can reach.
 fn install(data: &Path) {
     let program = stable(data);
     let root = private_root(data);
     #[cfg(unix)]
     {
         drop(root);
-        let copied = Command::new("cp").arg(PROGRAM).arg(&program).status();
-        assert!(copied.unwrap().success());
+        copy_program(&program);
         set_mode(&program, 0o700);
     }
     #[cfg(windows)]
@@ -227,7 +237,7 @@ fn the_program_is_the_stable_one_even_when_a_version_prints_it() {
     let version = stable.with_file_name("versions").join("1.2.3").join(name);
     private_root(&data);
     fs::create_dir_all(version.parent().unwrap()).unwrap();
-    fs::hard_link(PROGRAM, &version).unwrap();
+    copy_program(&version);
     for tool in TOOLS {
         let output = print(&version, tool, &data);
         let text = printed(&output);

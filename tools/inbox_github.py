@@ -7,7 +7,7 @@ import shutil
 import subprocess
 
 # Kind of condition -> segment of the REST path.
-KINDS = {"pr_merged": "pulls", "issue_closed": "issues"}
+KINDS = {"pr_merged": "pulls", "issue_closed": "issues", "label": "issues", "milestone_closed": "milestones"}
 REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.\.?$)[A-Za-z0-9._-]{1,100}")
 REFERENCE = re.compile(r"([^#]+)#([1-9][0-9]{0,8})")
 
@@ -23,14 +23,23 @@ def _validate(repo, number):
         raise CheckError("the number must be a positive integer")
 
 
-def build(kind, reference):
-    """The stored form of a condition given as `OWNER/NAME#NUMBER`."""
+def _validate_label(label):
+    if not isinstance(label, str) or not label.strip() or label != label.strip() or not label.isprintable():
+        raise CheckError("the label must be a non-empty name on one line")
+
+
+def build(kind, reference, label=None):
+    """The stored form of a condition given as `OWNER/NAME#NUMBER`, with the name for `label`."""
     found = REFERENCE.fullmatch(reference)
     if not found:
         raise CheckError("expected OWNER/NAME#NUMBER: %s" % reference)
     repo, number = found.group(1), int(found.group(2))
     _validate(repo, number)
-    return {"github": kind, "repo": repo, "number": number}
+    check = {"github": kind, "repo": repo, "number": number}
+    if kind == "label":
+        _validate_label(label)
+        check["label"] = label
+    return check
 
 
 def stored(check):
@@ -41,6 +50,7 @@ def stored(check):
         and isinstance(check.get("repo"), str)
         and isinstance(number, int)
         and not isinstance(number, bool)
+        and (check["github"] != "label" or isinstance(check.get("label"), str))
     )
 
 
@@ -55,6 +65,8 @@ def _program(name):
 def passes(check, settings):
     repo, number = check["repo"], check["number"]
     _validate(repo, number)
+    if check["github"] == "label":
+        _validate_label(check["label"])
     command = settings["gh_command"]
     endpoint = "repos/%s/%s/%d" % (repo, KINDS[check["github"]], number)
     arguments = [_program(command[0]), *command[1:], "api", "--method", "GET", "--hostname", "github.com", endpoint]
@@ -81,6 +93,12 @@ def passes(check, settings):
             raise ValueError
         if check["github"] == "pr_merged":
             done = answer["merged"]
+        elif check["github"] == "label":
+            # GitHub label names are case-insensitive.
+            names = [entry["name"].casefold() for entry in answer["labels"]]
+            done = check["label"].casefold() in names
+        elif check["github"] == "milestone_closed":
+            done = {"open": False, "closed": True}[answer["state"]]
         else:
             # The issues endpoint answers for pull requests too.
             if "pull_request" in answer:
@@ -88,6 +106,6 @@ def passes(check, settings):
             done = {"open": False, "closed": True}[answer["state"]]
         if not isinstance(done, bool):
             raise ValueError
-    except (ValueError, KeyError, TypeError):
+    except (ValueError, KeyError, TypeError, AttributeError):
         raise CheckError("gh returned unexpected output") from None
     return done

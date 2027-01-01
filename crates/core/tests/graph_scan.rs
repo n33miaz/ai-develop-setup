@@ -2,7 +2,8 @@ use std::{cell::RefCell, collections::BTreeMap};
 
 use ads_core::gate::AbsPath;
 use ads_core::graph::scan::{
-    DEFAULT_SCAN_POLICY, Listed, ListedKind, Listing, Place, Scan, ScanPolicy, Tree, scan,
+    DEFAULT_SCAN_POLICY, Listed, ListedKind, Listing, MemoryStore, Place, QueueTasks, Scan,
+    ScanPolicy, Tree, scan, scan_with_memory, scan_with_tasks,
 };
 use ads_core::graph::{DEFAULT_POLICY, Edge, EdgeKind, GraphPolicy, LinkKind, NodeKind};
 
@@ -197,6 +198,32 @@ fn never_reads_secret_files_nor_lists_secret_folders() {
     assert_eq!(*tree.listed.borrow(), [""]);
     assert_eq!(result.skipped.secrets, secrets.len() + 2);
     assert!(result.graph.edges.is_empty());
+    assert_eq!(
+        result
+            .graph
+            .nodes
+            .iter()
+            .map(|node| node.id.as_str())
+            .collect::<Vec<_>>(),
+        ["a.md"]
+    );
+    let exported = serde_json::to_value(
+        ads_core::graph::to_record_graph_v1(&result.graph).expect("record graph conversion"),
+    )
+    .expect("record graph JSON");
+    let nodes = exported["nodes"].as_array().expect("exported nodes");
+    for secret in secrets {
+        for node in nodes {
+            for field in ["id", "source_path"] {
+                assert!(
+                    node[field]
+                        .as_str()
+                        .is_none_or(|value| !value.contains(secret)),
+                    "{secret} leaked into exported node field {field}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -564,4 +591,188 @@ fn counts_the_entries_a_listing_could_not_read() {
         cli_profiles: &[],
     };
     assert_eq!(scan(&policy, &rules, place, &tree).skipped.unreadable, 2);
+}
+
+fn with_memory(
+    files: &[(&'static str, &'static str)],
+    pages: &[(&'static str, &'static str)],
+    opaque: &str,
+) -> (Fake, Scan) {
+    let fake = |files: &[(&'static str, &'static str)]| Fake {
+        files: files.iter().copied().collect(),
+        ..Fake::default()
+    };
+    let (tree, store) = (fake(files), fake(pages));
+    let policy = DEFAULT_POLICY.replace(
+        "opaque_folders = []",
+        &format!("opaque_folders = [{opaque}]"),
+    );
+    let policy = GraphPolicy::from_toml(&policy).expect("policy");
+    let rules = ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).expect("scan policy");
+    let (root, memory_root) = (abs("/work/space"), abs("/work/memory"));
+    let place = |root| Place {
+        root,
+        cli_profiles: &[],
+    };
+    let memory = MemoryStore {
+        place: place(&memory_root),
+        tree: &store,
+    };
+    let result = scan_with_memory(&policy, &rules, place(&root), &tree, Some(memory));
+    (store, result)
+}
+
+fn memory_edges(result: &Scan) -> Vec<(&str, &str)> {
+    let nodes = &result.graph.nodes;
+    let mut edges: Vec<_> = result
+        .graph
+        .edges
+        .iter()
+        .filter(|edge| nodes[edge.from].kind == NodeKind::Memory)
+        .map(|edge| (nodes[edge.from].id.as_str(), nodes[edge.to].id.as_str()))
+        .collect();
+    edges.sort();
+    edges
+}
+
+#[test]
+fn links_memory_pages_by_path_file_stem_and_front_matter_name() {
+    let (_, result) = with_memory(
+        &[("plan.md", "[[index]]")],
+        &[
+            (
+                "index.md",
+                "[a](notes/a.md) [[b|the b page]] [[deploy-steps#last]] `plan.md` `[[c]]`",
+            ),
+            ("notes/a.md", "[up](../index.md) [[missing]]"),
+            ("b.md", "text"),
+            ("c.md", "text"),
+            ("d.md", "---\nname: \"deploy-steps\"\n---\ntext"),
+            ("image.png", ""),
+        ],
+        "",
+    );
+    assert_eq!(
+        memory_edges(&result),
+        [
+            ("index.md", "b.md"),
+            ("index.md", "d.md"),
+            ("index.md", "notes/a.md"),
+            ("index.md", "plan.md"),
+            ("notes/a.md", "index.md"),
+        ]
+    );
+    // `[[index]]` in a workspace file is plain text, and only pages are nodes.
+    assert_eq!(result.graph.nodes.len(), 6);
+    assert_eq!(result.graph.omitted.unresolved_references, 1);
+}
+
+#[test]
+fn a_name_of_two_memory_pages_links_to_neither() {
+    let (_, result) = with_memory(
+        &[],
+        &[
+            ("index.md", "[[note]]"),
+            ("one/note.md", "text"),
+            ("two/note.md", "text"),
+        ],
+        "",
+    );
+    assert!(memory_edges(&result).is_empty());
+    assert_eq!(result.graph.omitted.unresolved_references, 1);
+}
+
+#[test]
+fn an_ambiguous_name_does_not_fall_back_to_a_page_path() {
+    let (_, result) = with_memory(
+        &[],
+        &[
+            ("index.md", "[[note.md]]"),
+            ("note.md", "---\nname: note.md\n---\ntext"),
+            ("other.md", "---\nname: note.md\n---\ntext"),
+        ],
+        "",
+    );
+    assert!(memory_edges(&result).is_empty());
+    assert_eq!(result.graph.omitted.unresolved_references, 1);
+}
+
+#[test]
+fn a_name_needs_closed_front_matter() {
+    let (_, result) = with_memory(
+        &[],
+        &[
+            ("index.md", "[[release]]"),
+            ("page.md", "---\n# Body\nname: release\ntext"),
+        ],
+        "",
+    );
+    assert!(memory_edges(&result).is_empty());
+    assert_eq!(result.graph.omitted.unresolved_references, 1);
+}
+
+#[test]
+fn memory_pages_follow_the_secret_rules_but_not_the_opaque_folders() {
+    let (store, result) = with_memory(
+        &[],
+        &[("token.md", "text"), ("private/page.md", "[[token]]")],
+        "\"private\"",
+    );
+    assert_eq!(*store.read.borrow(), ["private/page.md"]);
+    assert_eq!(result.graph.nodes.len(), 1);
+    assert_eq!(result.graph.nodes[0].kind, NodeKind::Memory);
+    assert_eq!(result.skipped.secrets, 1);
+}
+
+#[test]
+fn adds_queue_tasks_dated_by_creation_with_the_citations_of_their_titles() {
+    let tree = Fake {
+        files: BTreeMap::from([("docs/plan.md", "text")]),
+        ..Fake::default()
+    };
+    let root = abs("/work");
+    let place = Place {
+        root: &root,
+        cli_profiles: &[],
+    };
+    let task = |id: &str, title: serde_json::Value| {
+        serde_json::json!({
+            "version": 3,
+            "id": id,
+            "queue_id": "queue-01",
+            "origin": { "kind": "manual", "request_id": id },
+            "title": title,
+            "workspace_alias": "docs",
+            "tool": null,
+            "state": "queued",
+            "attempts": 0,
+            "attempt_limit": 1,
+            "created_at": "1970-01-02T00:00:00Z",
+            "updated_at": "1970-01-03T00:00:00Z"
+        })
+    };
+    let records = serde_json::json!([
+        task("task-01", "Review `docs/plan.md` and owner/repo#7".into()),
+        task("task-02", serde_json::Value::Null),
+    ]);
+    let tasks = QueueTasks::from_json(&records.to_string()).expect("records");
+    let policy = GraphPolicy::from_toml(DEFAULT_POLICY).expect("policy");
+    let rules = ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).expect("rules");
+    let result = scan_with_tasks(&policy, &rules, place, &tree, None, &tasks);
+
+    let nodes = &result.graph.nodes;
+    let found: Vec<_> = nodes
+        .iter()
+        .filter(|node| node.kind == NodeKind::Task)
+        .map(|node| (node.id.as_str(), node.date, node.source_path.is_none()))
+        .collect();
+    assert_eq!(
+        found,
+        [
+            ("task-01", Some(86_400), true),
+            ("task-02", Some(86_400), true)
+        ]
+    );
+    assert!(has(&result, "task-01", "docs/plan.md", LinkKind::Path));
+    assert!(has(&result, "task-01", "owner/repo#7", LinkKind::Github));
 }

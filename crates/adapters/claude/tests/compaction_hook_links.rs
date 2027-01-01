@@ -132,11 +132,11 @@ fn a_link_in_the_value_of_an_option_is_followed() {
         for command in [
             "git log -Olink/order",
             "git log -wOlink/order",
-            "git log --output=link/out",
-            "git log --output=link/new/file",
+            "git log --format=link/out",
+            "git log --format=link/new/file",
             "git log topic:link/file",
             "git -C sub log -Oinner/order",
-            "git -C sub log --output=inner/out",
+            "git -C sub log --format=inner/out",
             "git -C sub log inner/file",
         ] {
             if restricted {

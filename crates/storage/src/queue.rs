@@ -81,13 +81,20 @@ impl EventLog {
     /// or the read is `Corrupt`. It never refuses a stream for its length: lowering
     /// `queue_max_events` only stops new appends.
     pub fn read_queue(&self, queue_id: &CommonIdV1) -> Result<Vec<StoredEvent>, StorageError> {
-        let stream = queue_stream(queue_id);
-        self.read_anchored_stream(&stream, |log, tx, checked| {
+        self.read_whole_stream(&queue_stream(queue_id))
+    }
+
+    /// The read of [`Self::read_queue`], for any stream a caller decides on.
+    pub(crate) fn read_whole_stream(
+        &self,
+        stream: &EventEnvelopeV1Stream,
+    ) -> Result<Vec<StoredEvent>, StorageError> {
+        self.read_anchored_stream(stream, |log, tx, checked| {
             let mut events: Vec<StoredEvent> = Vec::new();
             let mut read = StreamRows::default();
             while read.head < checked.head {
                 let next = u64::try_from(read.head + 1).map_err(|_| StorageError::Corrupt)?;
-                let page = log.read_page_in(tx, &stream, next, u32::MAX, &mut read)?;
+                let page = log.read_page_in(tx, stream, next, u32::MAX, &mut read)?;
                 if page.is_empty() {
                     break;
                 }

@@ -674,3 +674,87 @@ fn unknown_rule_role_and_mode_names_are_refused() {
     let text = DEFAULT_POLICY.replace("\npublish = \"deny\"", "\npublish = \"block\"");
     assert!(RolePolicy::from_toml(&text).is_err());
 }
+
+#[test]
+fn powershell_text_reaches_the_command_that_reads_it() {
+    for_every_role(
+        &[
+            "'Co-authored-by: A' | git commit -F -",
+            "'fix: x', 'Co-authored-by: A' | git commit -F -",
+            "\"$(Write-Output 'Co-authored-by: A')\" | git commit -F -",
+            "@'\nfix: x\n\nCo-authored-by: A\n'@ | git commit -F -",
+        ],
+        Dialect::Powershell,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &["'gh pr merge 1' | bash"],
+        Dialect::Powershell,
+        Some(Rule::DirectMerge),
+    );
+    for_every_role(
+        &["'commit-as-agent.sh'", "'gh pr merge 1'"],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+/// cmd runs a quoted first word, which PowerShell would only print.
+#[test]
+fn cmd_runs_a_quoted_program() {
+    for_every_role(
+        &[
+            "cmd /c '\"commit-as-agent.sh\"'",
+            "cmd /c '(\"commit-as-agent.sh\")'",
+            "cmd /c 'cd x && \"commit-as-agent.sh\"'",
+            "cmd /c '\"commit-as-^agent.sh\"'",
+            "& ('commit-as-agent.sh')",
+            "& $('commit-as-agent.sh')",
+        ],
+        Dialect::Powershell,
+        Some(Rule::AgentIdentity),
+    );
+    for_every_role(
+        &["cmd /c '\"gh\" pr merge 1'"],
+        Dialect::Powershell,
+        Some(Rule::DirectMerge),
+    );
+}
+
+/// Every line, block and stdin body that reaches cmd may start with a quoted program.
+#[test]
+fn cmd_runs_a_quoted_program_in_any_position() {
+    for dialect in [Dialect::Powershell, Dialect::Posix] {
+        for_every_role(
+            &[
+                "cmd /c 'if 1==1 (\"gh\" pr merge 1)'",
+                "cmd /c 'for %i in (1) do @(\"gh\" pr merge 1)'",
+                "cmd /c ';\"gh\" pr merge 1'",
+            ],
+            dialect,
+            Some(Rule::DirectMerge),
+        );
+        for_every_role(
+            &["cmd /c 'if 1==2 (echo no) else (\"commit-as-agent.sh\")'"],
+            dialect,
+            Some(Rule::AgentIdentity),
+        );
+    }
+    for_every_role(
+        &[
+            "cmd <<'EOF'\n\"gh\" pr merge 1\nEOF",
+            "cmd <<'EOF'\necho x\n\"gh\" pr merge 1\nEOF",
+        ],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+    for_every_role(
+        &[
+            "@'\necho x\n\"gh\" pr merge 1\n'@ | cmd",
+            "'\"gh\" pr merge 1' | cmd",
+            "cmd /c 'echo x\n\"gh\" pr merge 1'",
+        ],
+        Dialect::Powershell,
+        Some(Rule::DirectMerge),
+    );
+}

@@ -1,10 +1,11 @@
-//! The command that turns output compaction on for the sessions of one role, and undoes it.
-//! Without `--confirm` it is a dry run. Enabling asks the scan gate and the policy of the core.
+//! The command that turns output compaction on for the sessions of one role, registers the
+//! output size recorder for them, and undoes either. Without `--confirm` it is a dry run.
+//! Enabling asks the scan gate and the policy of the core; recording asks the policy.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::fs;
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -14,13 +15,16 @@ use ads_core::output_compaction::{OutputCompactionPolicy, ScanRecord, SettingReq
 use serde_json::json;
 use sha2::{Digest, Sha256};
 
-use crate::compaction::{AgentSettings, Change, Hook, Plan, Receipt};
+use crate::compaction::{AgentSettings, Change, Hook, Plan, Receipt, Recorder};
 use crate::instructions::Settings;
 
 pub const USAGE: &str = "usage:
   enable --role R --policy F --instructions F --settings F --receipt F --scan F
          --hook P --compactor P --work-folder D... [--account-folder D]...
          [--telemetry-off NAME=VALUE]... [--confirm CODE]
+  record-sizes --role R --policy F --instructions F --settings F --receipt F
+         --recorder P --size-log F.sizes --work-folder D... [--account-folder D]...
+         [--confirm CODE]
   undo   --receipt F [--account-folder D]... [--confirm CODE]
 Every path is absolute. Without --confirm nothing is written.";
 
@@ -77,6 +81,7 @@ pub fn run(args: &[String]) -> Result<String, String> {
     };
     match verb.as_str() {
         "enable" => enable(rest),
+        "record-sizes" => record_sizes(rest),
         "undo" => undo(rest),
         _ => Err(USAGE.to_owned()),
     }
@@ -101,16 +106,14 @@ fn enable(args: &[String]) -> Result<String, String> {
         ],
     )?;
     let settings = options.settings()?;
-    let role_name = options.one("--role")?;
-    let role: Role =
-        serde_json::from_value(json!(role_name)).map_err(|_| "--role is not a known role")?;
-    let policy_file = options.path("--policy")?;
-    let instructions_file = options.path("--instructions")?;
-    let policy = OutputCompactionPolicy::from_toml(&read(&settings, "--policy", policy_file)?)
-        .map_err(|_| "--policy is not a complete output compaction policy")?;
-    let instructions: ManifestInstructionsV1 =
-        toml::from_str(&read(&settings, "--instructions", instructions_file)?)
-            .map_err(|_| "--instructions is not a complete instructions configuration")?;
+    let Judged {
+        role,
+        role_name,
+        policy_file,
+        policy,
+        instructions_file,
+        instructions,
+    } = judged(&settings, &options)?;
     let settings_file = options.path("--settings")?;
     let receipt_file = options.path("--receipt")?;
     let hook_program = program(&settings, &options, "--hook")?;
@@ -119,9 +122,9 @@ fn enable(args: &[String]) -> Result<String, String> {
     let scan_file = options.path("--scan")?;
     let record: ScanRecord = toml::from_str(&read(&settings, "--scan", scan_file)?)
         .map_err(|_| "--scan is not a complete scan record")?;
-    let binary = fs::read(compactor).map_err(|_| "--compactor cannot be read")?;
+    let digest = file_sha256(Path::new(compactor)).ok_or("--compactor cannot be read")?;
     policy
-        .decide_scan(&record, &hex(&Sha256::digest(&binary)))
+        .decide_scan(&record, &digest)
         .map_err(|refusal| format!("refused by the scan gate: {refusal:?}"))?;
 
     let work: Vec<&str> = options
@@ -129,35 +132,17 @@ fn enable(args: &[String]) -> Result<String, String> {
         .iter()
         .map(String::as_str)
         .collect();
-    let restricted: Vec<String> = instructions
-        .restricted_paths
-        .as_slice()
-        .iter()
-        .map(|folder| folder.as_str().to_owned())
-        .collect();
-    let request = |work_folders, restricted_folders| SettingRequest {
+    let Folders {
+        work: all_work,
+        restricted: all_restricted,
+    } = folders(&policy, role, &instructions, &work, settings_file)?;
+    let all_work: Vec<&str> = all_work.iter().map(String::as_str).collect();
+    let request = SettingRequest {
         role,
         settings_file,
-        work_folders,
-        restricted_folders,
+        work_folders: &all_work,
+        restricted_folders: &all_restricted,
     };
-    // By text first, so that a restricted folder is not touched; then as the disk resolves them.
-    let refused = |refusal| format!("refused by the policy: {refusal:?}");
-    policy
-        .decide_setting(&request(&work, &restricted))
-        .map_err(refused)?;
-    let mut all_restricted = restricted.clone();
-    let mut all_work: Vec<String> = work.iter().map(|folder| (*folder).to_owned()).collect();
-    if !restricted.is_empty() {
-        for folder in &restricted {
-            let found = resolved_restriction(folder);
-            all_restricted.push(found.ok_or("a restricted folder cannot be resolved")?);
-        }
-        for folder in work.iter().copied().chain([settings_file]) {
-            all_work.push(resolved(folder).ok_or("a work folder or --settings does not exist")?);
-        }
-    }
-    let all_work: Vec<&str> = all_work.iter().map(String::as_str).collect();
 
     let mut telemetry_off = BTreeMap::new();
     for pair in options.all("--telemetry-off") {
@@ -176,6 +161,8 @@ fn enable(args: &[String]) -> Result<String, String> {
         instructions_file,
         "--compactor",
         compactor,
+        "--compactor-sha256",
+        &record.binary_sha256,
     ];
     for folder in &work {
         hook_args.extend(["--work-folder", folder]);
@@ -187,22 +174,221 @@ fn enable(args: &[String]) -> Result<String, String> {
     };
 
     let plan = settings
-        .plan_enable(&policy, &request(&all_work, &all_restricted), &hook)
+        .plan_enable(&policy, &request, &hook)
         .map_err(|error| error.to_string())?;
-    let mut text = describe(&plan);
+    let change = Shown {
+        settings_file,
+        receipt_file,
+        code: &[
+            settings_file,
+            &hex(plan.before()),
+            plan.added(),
+            plan.removed(),
+            &record.binary_sha256,
+        ],
+        warning: "Deny and ask rules written for the listed commands still apply to the rewritten \
+                  ones; allow rules do not cover the compactor.\n",
+        done: "enabled",
+    };
+    finish(&settings, &options, &plan, &change)
+}
+
+fn record_sizes(args: &[String]) -> Result<String, String> {
+    let options = Options::parse(
+        args,
+        &[
+            "--role",
+            "--policy",
+            "--instructions",
+            "--settings",
+            "--receipt",
+            "--recorder",
+            "--size-log",
+            "--work-folder",
+            "--account-folder",
+            "--confirm",
+        ],
+    )?;
+    let settings = options.settings()?;
+    let Judged {
+        role,
+        policy,
+        instructions,
+        ..
+    } = judged(&settings, &options)?;
+    let settings_file = options.path("--settings")?;
+    let receipt_file = options.path("--receipt")?;
+    let recorder = program(&settings, &options, "--recorder")?;
+    let log = options.path("--size-log")?;
+
+    let work: Vec<&str> = options
+        .all("--work-folder")
+        .iter()
+        .map(String::as_str)
+        .collect();
+    let Folders {
+        work: mut all_work,
+        restricted,
+    } = folders(&policy, role, &instructions, &work, settings_file)?;
+    // The sizes file may not exist yet: it is judged also where its links lead.
+    let found = resolved_restriction(log).ok_or("--size-log cannot be resolved")?;
+    for path in [log, &found] {
+        settings
+            .check(Path::new(path))
+            .map_err(|error| format!("--size-log refused: {error}"))?;
+    }
+    if !Path::new(log).parent().is_some_and(Path::is_dir) {
+        return Err("--size-log must be in an existing folder".to_owned());
+    }
+    // What the recorder refuses on each call is refused here.
+    if fs::symlink_metadata(log).is_ok_and(|target| !target.is_file()) {
+        return Err("--size-log must be a regular file or not exist".to_owned());
+    }
+    for (name, other) in [("--receipt", receipt_file), ("--settings", settings_file)] {
+        let other =
+            resolved_restriction(other).ok_or_else(|| format!("{name} cannot be resolved"))?;
+        // Without case, which can only refuse more.
+        if other.to_lowercase() == found.to_lowercase() {
+            return Err(format!("--size-log must not be the {name} file"));
+        }
+    }
+    all_work.extend([log.to_owned(), found.clone()]);
+    let all_work: Vec<&str> = all_work.iter().map(String::as_str).collect();
+
+    let request = SettingRequest {
+        role,
+        settings_file,
+        work_folders: &all_work,
+        restricted_folders: &restricted,
+    };
+    // The resolved path, so that retargeting a folder link later does not move the writes.
+    let recorder = Recorder {
+        program: recorder.to_owned(),
+        log: found,
+    };
+    let plan = settings
+        .plan_record(&policy, &request, &recorder)
+        .map_err(|error| error.to_string())?;
+    let change = Shown {
+        settings_file,
+        receipt_file,
+        code: &[
+            "record-sizes",
+            settings_file,
+            &hex(plan.before()),
+            plan.added(),
+            plan.removed(),
+        ],
+        warning: "",
+        done: "recording sizes",
+    };
+    finish(&settings, &options, &plan, &change)
+}
+
+/// The inputs that tell whether the sessions of the role may be touched.
+struct Judged<'a> {
+    role: Role,
+    role_name: &'a str,
+    policy_file: &'a str,
+    policy: OutputCompactionPolicy,
+    instructions_file: &'a str,
+    instructions: ManifestInstructionsV1,
+}
+
+fn judged<'a>(settings: &AgentSettings, options: &'a Options) -> Result<Judged<'a>, String> {
+    let role_name = options.one("--role")?;
+    let role: Role =
+        serde_json::from_value(json!(role_name)).map_err(|_| "--role is not a known role")?;
+    let policy_file = options.path("--policy")?;
+    let instructions_file = options.path("--instructions")?;
+    let policy = OutputCompactionPolicy::from_toml(&read(settings, "--policy", policy_file)?)
+        .map_err(|_| "--policy is not a complete output compaction policy")?;
+    let instructions: ManifestInstructionsV1 =
+        toml::from_str(&read(settings, "--instructions", instructions_file)?)
+            .map_err(|_| "--instructions is not a complete instructions configuration")?;
+    Ok(Judged {
+        role,
+        role_name,
+        policy_file,
+        policy,
+        instructions_file,
+        instructions,
+    })
+}
+
+/// The folders for the policy, as written and as the disk resolves them.
+struct Folders {
+    work: Vec<String>,
+    restricted: Vec<String>,
+}
+
+fn folders(
+    policy: &OutputCompactionPolicy,
+    role: Role,
+    instructions: &ManifestInstructionsV1,
+    work: &[&str],
+    settings_file: &str,
+) -> Result<Folders, String> {
+    let restricted: Vec<String> = instructions
+        .restricted_paths
+        .as_slice()
+        .iter()
+        .map(|folder| folder.as_str().to_owned())
+        .collect();
+    // By text first, so that a restricted folder is not touched; then as the disk resolves them.
+    policy
+        .decide_recording(&SettingRequest {
+            role,
+            settings_file,
+            work_folders: work,
+            restricted_folders: &restricted,
+        })
+        .map_err(|refusal| format!("refused by the policy: {refusal:?}"))?;
+    let mut all_restricted = restricted.clone();
+    let mut all_work: Vec<String> = work.iter().map(|folder| (*folder).to_owned()).collect();
+    if !restricted.is_empty() {
+        for folder in &restricted {
+            let found = resolved_restriction(folder);
+            all_restricted.push(found.ok_or("a restricted folder cannot be resolved")?);
+        }
+        for folder in work.iter().copied().chain([settings_file]) {
+            all_work.push(resolved(folder).ok_or("a work folder or --settings does not exist")?);
+        }
+    }
+    Ok(Folders {
+        work: all_work,
+        restricted: all_restricted,
+    })
+}
+
+/// A change to show and, once confirmed, to write.
+struct Shown<'a> {
+    settings_file: &'a str,
+    receipt_file: &'a str,
+    code: &'a [&'a str],
+    warning: &'a str,
+    done: &'a str,
+}
+
+/// The dry run, or with its code the write and the receipt.
+fn finish(
+    settings: &AgentSettings,
+    options: &Options,
+    plan: &Plan,
+    change: &Shown<'_>,
+) -> Result<String, String> {
+    let Shown {
+        settings_file,
+        receipt_file,
+        ..
+    } = *change;
+    let mut text = describe(plan);
     if plan.change() == Change::Unchanged {
         return Ok(text + "nothing to change\n");
     }
-    let code = code(&[
-        settings_file,
-        &hex(plan.before()),
-        plan.added(),
-        plan.removed(),
-        &record.binary_sha256,
-    ]);
-    if !confirmed(&options, &code)? {
-        text += "Permission rules written for the listed commands do not match the rewritten ones; \
-                 repeat them for the compactor.\n";
+    let code = code(change.code);
+    if !confirmed(options, &code)? {
+        text += change.warning;
         return Ok(text + &dry_run(&code));
     }
 
@@ -211,7 +397,7 @@ fn enable(args: &[String]) -> Result<String, String> {
         .create_record(Path::new(receipt_file))
         .map_err(|error| format!("--receipt must be a new file in an existing folder: {error}"))?;
     // No gate decision covers removing the reservation, so it stays.
-    let receipt = apply(&settings, &plan).map_err(|error| {
+    let receipt = apply(settings, plan).map_err(|error| {
         format!(
             "{error}; check {settings_file}. The file reserved at {receipt_file} was kept and \
              holds no receipt: remove it by hand or give another --receipt"
@@ -221,7 +407,7 @@ fn enable(args: &[String]) -> Result<String, String> {
         receipt_out.write_all(json)?;
         receipt_out.sync_all()
     })?;
-    Ok(text + &format!("enabled; copy at {}\n", receipt.backup.display()))
+    Ok(text + &format!("{}; copy at {}\n", change.done, receipt.backup.display()))
 }
 
 /// Writes the receipt of a setting that is already on. A failure says how to turn it off.
@@ -235,7 +421,8 @@ fn save(
         .and_then(|json| write(json.as_bytes()));
     saved.map_err(|_| {
         format!(
-            "enabled, but the receipt was not saved: {} is incomplete and undo cannot use it; \
+            "enabled, but saving the receipt failed: {} may be incomplete; \
+             if intact, it can still be used with undo; \
              to turn the setting off, copy {} over {}, unless that file was edited since",
             at.display(),
             receipt.backup.display(),
@@ -341,7 +528,6 @@ fn is_program(_: &Path, found: &fs::Metadata) -> bool {
 
 #[cfg(not(unix))]
 fn is_program(path: &Path, found: &fs::Metadata) -> bool {
-    use std::io::Read as _;
     let executable = path.extension().is_some_and(|extension| {
         extension.eq_ignore_ascii_case("exe") || extension.eq_ignore_ascii_case("com")
     });
@@ -351,6 +537,43 @@ fn is_program(path: &Path, found: &fs::Metadata) -> bool {
             && start == *b"#!"
     };
     found.is_file() && (executable || script())
+}
+
+/// SHA-256, in hex, of a regular file, read in blocks. The open one is asked, because the entry
+/// may change after its path was checked.
+fn file_sha256(path: &Path) -> Option<String> {
+    let mut options = fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // `O_NONBLOCK`: opening a pipe would wait for its other end. The number is not the same on
+        // every system and processor.
+        #[cfg(not(any(
+            target_vendor = "apple",
+            all(
+                any(target_os = "linux", target_os = "android"),
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            )
+        )))]
+        compile_error!("check the number of O_NONBLOCK for this target");
+        let apple = cfg!(target_vendor = "apple");
+        options.custom_flags(if apple { 4 } else { 0o4000 });
+    }
+    let file = options.read(true).open(path).ok()?;
+    let found = file.metadata().ok().filter(fs::Metadata::is_file)?;
+    // One byte past the size is enough to tell a file that grows from the scanned one.
+    let mut file = file.take(found.len().saturating_add(1));
+    let mut hasher = Sha256::new();
+    let mut block = vec![0; 64 << 10];
+    loop {
+        match file.read(&mut block) {
+            Ok(0) => break,
+            Ok(read) => hasher.update(&block[..read]),
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(_) => return None,
+        }
+    }
+    Some(hex(&hasher.finalize()))
 }
 
 /// The disk form of a restricted folder, which may not exist yet: the part that is there with
@@ -413,36 +636,4 @@ fn date(days: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::io::{Error, ErrorKind};
-    use std::path::Path;
-
-    use super::{date, save};
-    use crate::compaction::Receipt;
-
-    #[test]
-    fn a_receipt_that_is_not_saved_says_how_to_recover() {
-        let receipt = Receipt {
-            file: "settings.json".into(),
-            backup: "settings.json.antes-copy".into(),
-            before: [0; 32],
-            after: [1; 32],
-            undo: false,
-        };
-        let full = |_: &[u8]| Err(Error::from(ErrorKind::StorageFull));
-        let error = save(&receipt, Path::new("receipt.json"), full).unwrap_err();
-        for part in [
-            "copy settings.json.antes-copy over settings.json",
-            "receipt.json is incomplete",
-        ] {
-            assert!(error.contains(part), "{error}");
-        }
-    }
-
-    #[test]
-    fn names_the_day_across_leap_years() {
-        assert_eq!(date(0), "1970-01-01");
-        assert_eq!(date(11_016), "2000-02-29");
-        assert_eq!(date(20_819), "2027-01-01");
-    }
-}
+mod tests;

@@ -112,10 +112,13 @@ pub enum LaunchError {
     WorkdirMissing,
     /// A size the terminal host does not accept.
     Size,
-    /// A role is configured and the program that checks it was not found.
+    /// A role is configured and nothing can enforce it: the program that checks it was not
+    /// found, or the adapter has no check for that role.
     RoleHookMissing,
     /// A role is configured and the program or an argument could leave its check out.
     RoleHookBypassed,
+    /// The adapter cannot safely apply a requested publish permission.
+    RolePublishUnsupported,
 }
 
 impl fmt::Display for LaunchError {
@@ -127,8 +130,9 @@ impl fmt::Display for LaunchError {
             Self::UnknownWorkdir => "unknown folder alias",
             Self::WorkdirMissing => "configured folder not found",
             Self::Size => "invalid terminal size",
-            Self::RoleHookMissing => "role check program not found",
-            Self::RoleHookBypassed => "configured program or argument could skip the role check",
+            Self::RoleHookMissing => "no check available for the configured role",
+            Self::RoleHookBypassed => "configured program or argument could skip role enforcement",
+            Self::RolePublishUnsupported => "publish permission is unsupported for this tool",
         })
     }
 }

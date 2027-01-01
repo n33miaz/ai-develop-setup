@@ -11,6 +11,7 @@ pub enum SecretName {
     AuditAnchor,
     AuditDatabase,
     MemoryKey,
+    PairingKey,
     AuditAnchorFor([u8; 32]),
     ApiKey(ApiKeyName),
 }
@@ -22,6 +23,7 @@ impl SecretName {
             Self::AuditAnchor => "audit-anchor".into(),
             Self::AuditDatabase => "audit-database".into(),
             Self::MemoryKey => "memory-key".into(),
+            Self::PairingKey => "pairing-key".into(),
             Self::AuditAnchorFor(id) => {
                 use fmt::Write;
                 let mut name = String::with_capacity("audit-anchor-".len() + 64);
@@ -90,6 +92,7 @@ impl TryFrom<&str> for SecretName {
             "audit-anchor" => Ok(Self::AuditAnchor),
             "audit-database" => Ok(Self::AuditDatabase),
             "memory-key" => Ok(Self::MemoryKey),
+            "pairing-key" => Ok(Self::PairingKey),
             _ if name.starts_with(API_KEY_PREFIX) => {
                 ApiKeyName::new(&name[API_KEY_PREFIX.len()..]).map(Self::ApiKey)
             }
@@ -196,6 +199,7 @@ mod tests {
             SecretName::AuditAnchor,
             SecretName::AuditDatabase,
             SecretName::MemoryKey,
+            SecretName::PairingKey,
             SecretName::AuditAnchorFor([0xab; 32]),
             SecretName::ApiKey(ApiKeyName::new("provider-a/personal").unwrap()),
             SecretName::ApiKey(

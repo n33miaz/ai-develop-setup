@@ -18,7 +18,7 @@ use ads_daemon::audit::{
     HeldLock, ProductLog, RECOVERY_COMMAND, RECOVERY_HINT, RecoveryError, open_local_log,
 };
 use ads_private_dir::{Identity, create_dir};
-use ads_storage::{StorageConfig, StorageError};
+use ads_storage::{HandoffArtifact, HandoffArtifactKind, StorageConfig, StorageError};
 use recover::Request;
 
 type Entries = BTreeMap<String, Vec<u8>>;
@@ -377,6 +377,48 @@ fn an_equal_count_with_other_contents_is_refused() {
     fixture.append(3..=3);
     fixture.put_back(&fork);
     assert_eq!(fixture.run(None), Err(RecoveryError::Diverged));
+}
+
+/// A stored handoff pair adds no record, so both sides count the same.
+#[test]
+fn a_lost_handoff_pair_is_recovered() {
+    for records in [0, 2] {
+        let fixture = Fixture::new();
+        drop(fixture.start().unwrap());
+        if records > 0 {
+            fixture.append(1..=records);
+        }
+        let kept = fixture.files();
+        store_handoff(&fixture);
+        fixture.put_back(&kept);
+        assert!(fixture.start().is_err());
+
+        let shown = fixture.run(None).unwrap();
+        assert!(
+            shown.contains("only the stored handoff documents"),
+            "{shown}"
+        );
+        fixture.run(Some(&confirmation(&shown))).unwrap();
+        store_handoff(&fixture);
+        drop(fixture.start().unwrap());
+    }
+}
+
+fn store_handoff(fixture: &Fixture) {
+    let artifact = |id: &str, kind| HandoffArtifact {
+        artifact_id: id.to_owned().try_into().unwrap(),
+        user_id: "user-a".to_owned().try_into().unwrap(),
+        kind,
+        created_at: "2030-01-02T03:04:05Z".to_owned().try_into().unwrap(),
+        body: "text".to_owned(),
+    };
+    let log = fixture.start().unwrap();
+    let state = artifact("state-1", HandoffArtifactKind::StateDocument);
+    let prompt = artifact("prompt-1", HandoffArtifactKind::OpeningPrompt);
+    log.log()
+        .unwrap()
+        .store_handoff_artifacts(&state, &prompt)
+        .unwrap();
 }
 
 #[test]

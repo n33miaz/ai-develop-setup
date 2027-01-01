@@ -6,7 +6,6 @@ Exit code 0 on success, 1 on a refused or failed operation, 2 on usage errors.
 """
 
 import argparse
-import contextlib
 import copy
 import datetime
 import json
@@ -14,8 +13,6 @@ import os
 import re
 import subprocess
 import sys
-import tempfile
-import time
 import tomllib
 import unicodedata
 from collections import Counter
@@ -23,6 +20,9 @@ from pathlib import Path
 
 import inbox_github
 import inbox_schedule
+import inbox_windows
+from inbox_config import checked_config
+from inbox_store import InboxError, load_store, locked, read_text, write_atomic
 
 ROOT = Path(__file__).resolve().parent.parent
 CONFIG = ROOT / "defaults" / "inbox.toml"
@@ -34,7 +34,6 @@ BULLET = re.compile(r"^\s*(?:(?:[-*+]|\d{1,3}[.)])(?:\s+|$))?(?:\[([ xX])\](?:\s
 PUBLIC_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,63}")
 DUE = re.compile(r"(?:^|\s)due:(\d{4}-\d{2}-\d{2})$")
 
-TOAST_MODES = ("off", "urgent", "all")
 # The only variables the sender gets; an inherited PSModulePath would load PowerShell 7 modules.
 TOAST_ENV = ("SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "TEMP", "TMP", "USERPROFILE", "APPDATA", "LOCALAPPDATA")
 TOAST_SHOW = "$notifier.Show([Windows.UI.Notifications.ToastNotification]::new($xml))"
@@ -64,10 +63,6 @@ try {
 """ % TOAST_SHOW
 
 
-class InboxError(Exception):
-    pass
-
-
 class SentNotRecorded(InboxError):
     """The notification went out but its day could not be recorded."""
 
@@ -81,190 +76,9 @@ def load_config(path=CONFIG, overrides=None):
             defaults = tomllib.load(fh)
         for section in ("handoff", "counts", "notify", "schedule", "check"):
             config[section] = {**defaults[section], **config.get(section, {})}
-        return _checked_config(config, overrides)
+        return checked_config(config, overrides)
     except (tomllib.TOMLDecodeError, KeyError, TypeError, AttributeError, re.error) as error:
         raise InboxError("invalid inbox config %s: %s" % (path, error)) from None
-
-
-def _positive_int(value, name, minimum, maximum=None):
-    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
-        raise InboxError("%s must be an integer of at least %d" % (name, minimum))
-    if maximum is not None and value > maximum:
-        raise InboxError("%s must be at most %d" % (name, maximum))
-
-
-def _checked_config(config, overrides):
-    for key, value in (overrides or {}).items():
-        if value is not None:
-            config["paths"][key] = str(value)
-    names = ("store", "markdown", "lock")
-    if not all(isinstance(config["paths"].get(k), str) and config["paths"][k].strip() for k in names):
-        raise InboxError("paths.store, paths.markdown and paths.lock must be non-empty strings")
-    paths = {k: Path(os.path.realpath(os.path.expanduser(config["paths"][k]))) for k in names}
-    # Derived from the store, so an inbox elsewhere never shares the record of the default one.
-    for key, suffix in (("notified", ".notified"), ("notify_lock", ".notify-lock"), ("counts", ".counts")):
-        paths[key] = paths["store"].with_name(paths["store"].name + suffix)
-    if len({os.path.normcase(p) for p in paths.values()}) != len(paths):
-        raise InboxError("store, markdown, lock, counts and the notification files must be different files")
-    config["paths"] = paths
-    title = config["markdown"]["title"]
-    if not isinstance(title, str) or not title.strip() or title != title.strip() or "<!--" in title or len(title.splitlines()) != 1:
-        raise InboxError("markdown.title must be one non-empty line without '<!--'")
-    priorities = config["items"]["priorities"]
-    if not isinstance(priorities, list) or not priorities or not all(
-        isinstance(p, str) and p and not re.search(r"\s", p) for p in priorities
-    ):
-        raise InboxError("items.priorities must be a list of names without whitespace")
-    timeout = config["sync"]["lock_timeout_seconds"]
-    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 <= timeout < float("inf"):
-        raise InboxError("sync.lock_timeout_seconds must be a finite number of at least 0")
-    if config["items"]["default_priority"] not in priorities:
-        raise InboxError("items.default_priority is not one of items.priorities")
-    _positive_int(config["check"]["max_file_bytes"], "check.max_file_bytes", 1)
-    _positive_int(config["sync"]["write_attempts"], "sync.write_attempts", 1)
-    _positive_int(config["sync"]["max_removed_lines"], "sync.max_removed_lines", 0)
-    _positive_int(config["handoff"]["max_lines"], "handoff.max_lines", 1, 8)
-    _positive_int(config["handoff"]["max_line_chars"], "handoff.max_line_chars", 20)
-    _positive_int(config["handoff"]["due_soon_days"], "handoff.due_soon_days", 0, 1000000)
-    _positive_int(config["counts"]["recent_days"], "counts.recent_days", 1, 3650)
-    notify = config["notify"]
-    if notify["toast"] not in TOAST_MODES:
-        raise InboxError("notify.toast must be one of: %s" % ", ".join(TOAST_MODES))
-    # The upper bounds keep the worst case under the 5 KB that Windows accepts per notification.
-    _positive_int(notify["earliest_hour"], "notify.earliest_hour", 0, 23)
-    _positive_int(notify["max_items"], "notify.max_items", 1, 4)
-    _positive_int(notify["max_text_chars"], "notify.max_text_chars", 20, 160)
-    _positive_int(notify["timeout_seconds"], "notify.timeout_seconds", 1, 300)
-    schedule = config["schedule"]
-    name = schedule["task_name"]
-    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]([A-Za-z0-9 ._-]{0,98}[A-Za-z0-9._-])?", name):
-        raise InboxError("schedule.task_name must be 1 to 100 letters, digits, spaces, dots, dashes or underscores")
-    _positive_int(schedule["interval_minutes"], "schedule.interval_minutes", 1, 1439)
-    _positive_int(schedule["time_limit_minutes"], "schedule.time_limit_minutes", 1, 1439)
-    command = config["check"]["gh_command"]
-    if not isinstance(command, list) or not command or not all(isinstance(part, str) and part for part in command):
-        raise InboxError("check.gh_command must be a list of the program and its leading arguments")
-    _positive_int(config["check"]["gh_timeout_seconds"], "check.gh_timeout_seconds", 1, 120)
-    re.compile(config["check"]["denied_path_pattern"], re.I)
-    return config
-
-
-@contextlib.contextmanager
-def locked(config):
-    """Hold an exclusive OS lock on the lock file; the OS releases it if the process dies."""
-    path = config["paths"]["lock"]
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    deadline = time.monotonic() + config["sync"]["lock_timeout_seconds"]
-    with open(path, "a+b") as fh:
-        while True:
-            try:
-                _lock(fh, True)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise InboxError("inbox is locked by another writer: %s" % path) from None
-                time.sleep(0.05)
-        try:
-            yield
-        finally:
-            _lock(fh, False)
-
-
-def _lock(fh, acquire):
-    if os.name == "nt":
-        import msvcrt
-
-        fh.seek(0)
-        msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK if acquire else msvcrt.LK_UNLCK, 1)
-    else:
-        import fcntl
-
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB if acquire else fcntl.LOCK_UN)
-
-
-def read_text(path):
-    try:
-        return path.read_bytes().decode("utf-8-sig").replace("\r\n", "\n")
-    except FileNotFoundError:
-        return None
-    except UnicodeDecodeError:
-        raise InboxError("%s is not UTF-8; nothing was changed" % path) from None
-
-
-def write_atomic(path, text, attempts, unchanged=None):
-    """Replace `path` in one step. Returns False if `unchanged()` says the target moved on."""
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    handle, temp = tempfile.mkstemp(dir=path.parent, prefix=".%s." % path.name, suffix=".tmp")
-    try:
-        with os.fdopen(handle, "wb") as fh:
-            fh.write(text.encode("utf-8"))
-            fh.flush()
-            os.fsync(fh.fileno())
-        for attempt in range(attempts):
-            if unchanged is not None and not unchanged():
-                return False
-            try:
-                os.replace(temp, path)
-                return True
-            except PermissionError:
-                # Windows refuses the rename while an editor or scanner holds the target.
-                if attempt == attempts - 1:
-                    raise
-                time.sleep(0.1 * (attempt + 1))
-        return False
-    finally:
-        if os.path.exists(temp):
-            os.unlink(temp)
-
-
-def _valid_item(item):
-    if not isinstance(item, dict):
-        return False
-    ident = item.get("id")
-    if isinstance(ident, bool) or not isinstance(ident, int) or ident < 1:
-        return False
-    if not all(isinstance(item.get(k), str) for k in ("text", "priority")):
-        return False
-    if "due" not in item or (item["due"] is not None and not isinstance(item["due"], str)):
-        return False
-    if item.get("state") not in ("open", "done", "dropped"):
-        return False
-    for key in ("hand_rev", "shown_rev", "closed_rev"):
-        if key in item and (isinstance(item[key], bool) or not isinstance(item[key], int) or item[key] < 0):
-            return False
-    if "check" not in item:
-        return True
-    check = item["check"]
-    if isinstance(check, dict) and "github" in check:
-        return inbox_github.stored(check)
-    if not isinstance(check, dict) or not isinstance(check.get("path"), str) or not check["path"].strip():
-        return False
-    return "pattern" not in check or isinstance(check["pattern"], str)
-
-
-def load_store(path):
-    text = read_text(path)
-    if text is None:
-        return {"version": 1, "revision": 0, "next_id": 1, "items": []}
-    try:
-        store = json.loads(text)
-        version = store["version"]
-        if isinstance(version, bool) or version != 1 or not isinstance(store["items"], list):
-            raise ValueError
-        for key, minimum in (("revision", 0), ("next_id", 1), ("rendered_rev", 0)):
-            if key in store and (isinstance(store[key], bool) or not isinstance(store[key], int) or store[key] < minimum):
-                raise ValueError
-        for key in ("revision", "next_id"):
-            if key not in store:
-                raise ValueError
-        ids = set()
-        for item in store["items"]:
-            if not _valid_item(item) or item["id"] in ids or item["id"] >= store["next_id"]:
-                raise ValueError
-            ids.add(item["id"])
-    except (ValueError, KeyError, TypeError):
-        raise InboxError("%s is not a version 1 inbox store; nothing was changed" % path) from None
-    return store
 
 
 def valid_date(value):
@@ -681,7 +495,7 @@ def print_notify(config_path, overrides):
     return 0
 
 
-def add(config, text, priority=None, due=None, check_path=None, pattern=None, github=None):
+def add(config, text, priority=None, due=None, check_path=None, pattern=None, github=None, registry=None, feature=None):
     priority = priority or config["items"]["default_priority"]
     text = text.strip()
     if priority not in config["items"]["priorities"]:
@@ -706,13 +520,18 @@ def add(config, text, priority=None, due=None, check_path=None, pattern=None, gi
             except re.error as error:
                 raise InboxError("invalid pattern: %s" % error) from None
             check["pattern"] = pattern
-    if github is not None:
+    builders = ((github, inbox_github.build), (registry, inbox_windows.registry), (feature, inbox_windows.feature))
+    for given, build in builders:
+        if given is None:
+            continue
         if check is not None:
             raise InboxError("an item takes only one check")
         try:
-            check = inbox_github.build(*github)
+            check = build(*given)
         except inbox_github.CheckError as error:
             raise InboxError(str(error)) from None
+    if registry is not None and denied_value(check, config):
+        raise InboxError("refusing to check a credential-like registry value")
     return sync(config, lambda store: new_item(store, text, priority, due, check)["id"])
 
 
@@ -731,9 +550,21 @@ def denied(path, config):
     return bool(pattern.search(path) or pattern.search(os.path.realpath(path)))
 
 
+def denied_value(check, config):
+    """Matched as text: `denied` would also resolve the name as a file path."""
+    name = "%s\\%s" % (check["registry"], check["value"])
+    return re.search(config["check"]["denied_path_pattern"], name, re.I) is not None
+
+
 def passes(check, config):
     if "github" in check:
         return inbox_github.passes(check, config["check"])
+    if "feature" in check:
+        return inbox_windows.feature_passes(check, config["check"])
+    if "registry" in check:
+        if denied_value(check, config):
+            return False
+        return inbox_windows.registry_passes(check, config["check"])
     path = check["path"]
     if denied(path, config):
         return False
@@ -834,6 +665,12 @@ def build_parser():
     adding.add_argument("--check-pattern")
     adding.add_argument("--check-pr-merged", metavar="OWNER/NAME#NUMBER")
     adding.add_argument("--check-issue-closed", metavar="OWNER/NAME#NUMBER")
+    adding.add_argument("--check-label", nargs=2, metavar=("OWNER/NAME#NUMBER", "LABEL"))
+    adding.add_argument("--check-milestone-closed", metavar="OWNER/NAME#NUMBER")
+    adding.add_argument("--check-registry-key", metavar="HIVE\\KEY")
+    adding.add_argument("--check-registry-value", metavar="NAME")
+    adding.add_argument("--check-registry-data", metavar="DATA")
+    adding.add_argument("--check-feature", metavar="NAME")
     for name in ("done", "drop"):
         commands.add_parser(name).add_argument("id", type=int)
     listing = commands.add_parser("list")
@@ -875,12 +712,31 @@ def main(argv=None):
     try:
         config = load_config(args.config, overrides)
         if args.command == "add":
-            given = [("pr_merged", args.check_pr_merged), ("issue_closed", args.check_issue_closed)]
+            given = [
+                ("pr_merged", args.check_pr_merged),
+                ("issue_closed", args.check_issue_closed),
+                ("milestone_closed", args.check_milestone_closed),
+            ]
             github = [pair for pair in given if pair[1] is not None]
+            if args.check_label is not None:
+                github.append(("label", *args.check_label))
             if len(github) > 1:
                 raise InboxError("an item takes only one check")
+            registry = (args.check_registry_key, args.check_registry_value, args.check_registry_data)
+            if registry == (None, None, None):
+                registry = None
+            elif None in registry[:2]:
+                raise InboxError("a registry check needs --check-registry-key and --check-registry-value")
             ident, warnings = add(
-                config, args.text, args.priority, args.due, args.check_path, args.check_pattern, *github
+                config,
+                args.text,
+                args.priority,
+                args.due,
+                args.check_path,
+                args.check_pattern,
+                github=github[0] if github else None,
+                registry=registry,
+                feature=None if args.check_feature is None else (args.check_feature,),
             )
             print("added %d" % ident)
         elif args.command in ("done", "drop"):

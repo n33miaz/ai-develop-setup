@@ -9,6 +9,7 @@ use ads_contracts::{CommonIdV1, CommonTimestampV1};
 
 use crate::handoff::{PredecessorError, validate_predecessor};
 use crate::handoff_chain::{ChainError, next_session_name};
+use crate::session_name::{NameError, SessionNaming};
 
 pub const MAX_ITEMS: usize = 50;
 pub const MAX_ITEM_CHARS: usize = 500;
@@ -95,6 +96,8 @@ impl Section {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentError {
     Chain(ChainError),
+    /// The naming pattern does not accept the lineage or the date.
+    Name(NameError),
     /// A session after the first must link to the document that opened it.
     MissingPrevious,
     /// The first session has no previous document.
@@ -120,10 +123,34 @@ pub struct HandoffDocument {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpeningPrompt(pub String);
 
-/// Build the document and the opening prompt of the next session.
+/// Build the document and the opening prompt of the next session, with the default session name.
 pub fn generate(input: &HandoffInput) -> Result<(HandoffDocument, OpeningPrompt), DocumentError> {
     let session_name = next_session_name(&input.lineage, input.current_number, &input.created_at)
         .map_err(DocumentError::Chain)?;
+    build(input, session_name)
+}
+
+/// Like [`generate`], naming the session with the configured pattern.
+pub fn generate_named(
+    input: &HandoffInput,
+    naming: &SessionNaming,
+) -> Result<(HandoffDocument, OpeningPrompt), DocumentError> {
+    // Zero is not a session, so it must not name the next one `n1`.
+    let number = Some(input.current_number)
+        .filter(|current| *current > 0)
+        .and_then(|current| current.checked_add(1))
+        .ok_or(DocumentError::Chain(ChainError::Number))?;
+    let date = &input.created_at.as_str()[..10];
+    let session_name = naming
+        .name(input.lineage.as_str(), number, date)
+        .map_err(DocumentError::Name)?;
+    build(input, session_name)
+}
+
+fn build(
+    input: &HandoffInput,
+    session_name: String,
+) -> Result<(HandoffDocument, OpeningPrompt), DocumentError> {
     validate_predecessor(input.current_number, input.previous_document_id.as_ref()).map_err(
         |error| match error {
             PredecessorError::Unexpected => DocumentError::UnexpectedPrevious,
@@ -172,7 +199,8 @@ pub fn generate(input: &HandoffInput) -> Result<(HandoffDocument, OpeningPrompt)
     check(Section::Locations, &places)?;
     check(Section::Recovery, [&input.recovery])?;
 
-    let mut markdown = format!("# {session_name}\n\n");
+    // The pattern is free text, so the heading is encoded like any item.
+    let mut markdown = format!("# {}\n\n", escape_markdown(&session_name, true));
     match &input.previous_document_id {
         Some(previous) => writeln!(markdown, "Previous handoff document: {}", previous.as_str()),
         None => writeln!(markdown, "Previous handoff document: none (first handoff)"),
@@ -204,11 +232,8 @@ pub fn generate(input: &HandoffInput) -> Result<(HandoffDocument, OpeningPrompt)
     }
 
     let prompt = format!(
-        "You are continuing work as session \"{session_name}\". Before anything else, read the \
-         handoff document `{}` kept by the product, then confirm the goal, the open work, the \
-         next first step, the decisions and the rules in force \
-         before changing anything. Do not assume anything the document does not say.",
-        input.document_id.as_str()
+        "You are continuing work as session \"{session_name}\". {}",
+        opening_instruction(&input.document_id)
     );
     Ok((
         HandoffDocument {
@@ -220,6 +245,17 @@ pub fn generate(input: &HandoffInput) -> Result<(HandoffDocument, OpeningPrompt)
         },
         OpeningPrompt(prompt),
     ))
+}
+
+/// What every opening prompt ends with. The session name before it is free text, so only this
+/// ending says which document the session is told to read.
+pub fn opening_instruction(document_id: &CommonIdV1) -> String {
+    format!(
+        "Before anything else, read the handoff document `{}` kept by the product, then confirm \
+         the goal, the open work, the next first step, the decisions and the rules in force before \
+         changing anything. Do not assume anything the document does not say.",
+        document_id.as_str()
+    )
 }
 
 fn rendered(items: &[String]) -> Vec<String> {

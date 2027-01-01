@@ -19,7 +19,7 @@ Todos obrigatórios, na mesma pasta, com o mesmo prefixo `ads-<versão>`:
 
 | Ativo | Papel | Quem gera hoje |
 |---|---|---|
-| `ads-<versão>.zip` | Pacote (lançador, daemon, host de terminal e casca) | CI (`tools/package/build_package.py build`) |
+| `ads-<versão>.zip` | Pacote (lançador, daemon, host de terminal, casca e programas da linha de status e do hook de papel) | CI (`tools/package/build_package.py build`) |
 | `ads-<versão>.update.json` | Manifesto `urn:ads:record:update-manifest:1`, SHA-256 por arquivo | CI |
 | `ads-<versão>.update.json.sig` | Assinatura Ed25519 dos bytes exatos do manifesto, base64 numa linha | CI: `release-draft.yml`, com o segredo `UPDATE_SIGNING_KEY`; `package.yml` não assina |
 

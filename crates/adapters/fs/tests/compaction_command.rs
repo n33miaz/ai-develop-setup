@@ -228,6 +228,11 @@ fn undo_restores_the_previous_file() {
     case.enable("executor", Some(&code)).unwrap();
     let enabled = fs::read_to_string(case.path("settings.json")).unwrap();
     assert!(enabled.contains("--role"), "{enabled}");
+    // The hook is given the hash that passed the scan, to run no other binary.
+    let scanned = Sha256::digest(b"compactor");
+    let scanned: String = scanned.iter().map(|byte| format!("{byte:02x}")).collect();
+    assert!(enabled.contains("--compactor-sha256"), "{enabled}");
+    assert!(enabled.contains(&scanned), "{enabled}");
 
     let code = code_of(&case.undo(None).unwrap());
     let shown = fs::read_to_string(case.path("settings.json")).unwrap();
@@ -374,4 +379,231 @@ fn a_login_file_is_not_read_as_an_input() {
     fs::copy(case.path("receipt.json"), case.path("auth.json")).unwrap();
     let error = case.undo_from("auth.json", None).unwrap_err();
     assert!(error.contains("LoginFile"), "{error}");
+}
+
+/// The arguments of `record-sizes`, with the sizes file `log` of the case folder.
+fn record(case: &Case, role: &str, log: &str, confirm: Option<&str>) -> Result<String, String> {
+    record_at(case, role, case.work(), case.text(log), confirm)
+}
+
+fn record_at(
+    case: &Case,
+    role: &str,
+    work: String,
+    log: String,
+    confirm: Option<&str>,
+) -> Result<String, String> {
+    let mut args = vec!["record-sizes".to_owned()];
+    for (option, value) in [
+        ("--role", role.to_owned()),
+        ("--policy", case.text("policy.toml")),
+        ("--instructions", case.text("instructions.toml")),
+        ("--settings", case.text("settings.json")),
+        ("--receipt", case.text("receipt.json")),
+        ("--recorder", case.text("hook.exe")),
+        ("--size-log", log),
+        ("--work-folder", work),
+    ] {
+        args.extend([option.to_owned(), value]);
+    }
+    if let Some(code) = confirm {
+        args.extend(["--confirm".to_owned(), code.to_owned()]);
+    }
+    run(&args)
+}
+
+fn settings_of(case: &Case) -> serde_json::Value {
+    serde_json::from_str(&fs::read_to_string(case.path("settings.json")).unwrap()).unwrap()
+}
+
+#[test]
+fn sizes_are_recorded_without_compaction_and_undone() {
+    let case = Case::new("command-record");
+    let shown = record(&case, "executor", "before.sizes", None).unwrap();
+    assert!(shown.contains("PostToolUseFailure"), "{shown}");
+    case.assert_untouched();
+
+    record(&case, "executor", "before.sizes", Some(&code_of(&shown))).unwrap();
+    let written = settings_of(&case);
+    assert_eq!(written["model"], "x");
+    assert!(written.get("env").is_none() && written["hooks"].get("PreToolUse").is_none());
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        let handler = &written["hooks"][event][0]["hooks"][0];
+        assert_eq!(written["hooks"][event][0]["matcher"], "Bash");
+        assert_eq!(handler["command"], case.text("hook.exe"));
+        let log = case.text("before.sizes");
+        let args = serde_json::json!(["record", "--log", log, "--tool", "Bash"]);
+        assert_eq!(handler["args"], args);
+    }
+
+    let code = code_of(&case.undo(None).unwrap());
+    case.undo(Some(&code)).unwrap();
+    let restored = fs::read_to_string(case.path("settings.json")).unwrap();
+    assert_eq!(restored, MINE);
+}
+
+#[test]
+fn another_sizes_file_replaces_the_registration_and_compaction_keeps_it() {
+    let case = Case::new("command-record-again");
+    let other = serde_json::json!({"matcher": "Bash", "hooks": []});
+    let mine = serde_json::json!({"hooks": {"PostToolUse": [other.clone()]}});
+    case.write("settings.json", &mine.to_string());
+    let code = code_of(&record(&case, "executor", "before.sizes", None).unwrap());
+    record(&case, "executor", "before.sizes", Some(&code)).unwrap();
+    let again = record(&case, "executor", "before.sizes", None).unwrap();
+    assert!(again.contains("nothing to change"), "{again}");
+
+    fs::rename(case.path("receipt.json"), case.path("first.json")).unwrap();
+    let shown = record(&case, "executor", "after.sizes", None).unwrap();
+    assert!(shown.contains("removes:"), "{shown}");
+    record(&case, "executor", "after.sizes", Some(&code_of(&shown))).unwrap();
+    let groups = settings_of(&case)["hooks"]["PostToolUse"].clone();
+    assert_eq!(groups.as_array().unwrap().len(), 2, "{groups}");
+    assert_eq!(groups[0], other);
+    assert_eq!(groups[1]["hooks"][0]["args"][2], case.text("after.sizes"));
+
+    fs::rename(case.path("receipt.json"), case.path("second.json")).unwrap();
+    let code = code_of(&case.enable("executor", None).unwrap());
+    case.enable("executor", Some(&code)).unwrap();
+    assert_eq!(settings_of(&case)["hooks"]["PostToolUse"], groups);
+}
+
+#[test]
+fn compaction_alone_records_nothing() {
+    let case = Case::new("command-record-off");
+    let shown = case.enable("executor", None).unwrap();
+    assert!(!shown.contains("PostToolUse"), "{shown}");
+}
+
+#[test]
+fn recording_follows_the_role_and_restricted_folder_rules() {
+    let case = Case::new("command-record-refused");
+    let error = record(&case, "reviewer", "a.sizes", None).unwrap_err();
+    assert!(error.contains("RoleDisabled"), "{error}");
+    let error = record(&case, "executor", "a.txt", None).unwrap_err();
+    assert!(error.contains("BadSizeLog"), "{error}");
+
+    let private = case.sandbox.dir("private");
+    case.restrict(private.to_str().unwrap());
+    let restricted = |work: String, log: String| {
+        let error = record_at(&case, "executor", work, log, None).unwrap_err();
+        assert!(error.contains("RestrictedFolder"), "{error}");
+    };
+    let text = |path: PathBuf| path.to_str().unwrap().to_owned();
+    restricted(text(private.clone()), case.text("a.sizes"));
+    restricted(case.work(), text(private.join("a.sizes")));
+    let link = case.sandbox.path("linked-logs");
+    folder_link(&link, &private);
+    restricted(case.work(), text(link.join("a.sizes")));
+    case.assert_untouched();
+}
+
+#[test]
+fn a_sizes_file_in_a_tool_folder_is_refused() {
+    let case = Case::new("command-record-tool");
+    let tool = case.sandbox.dir(".codex");
+    let link = case.sandbox.path("logs");
+    folder_link(&link, &tool);
+    for folder in [tool, link] {
+        let log = folder.join("a.sizes").to_str().unwrap().to_owned();
+        let error = record_at(&case, "executor", case.work(), log, None).unwrap_err();
+        assert!(error.contains("ToolFolder"), "{error}");
+    }
+    case.assert_untouched();
+}
+
+#[test]
+fn a_sizes_file_that_is_the_receipt_or_the_settings_is_refused() {
+    let case = Case::new("command-record-overlap");
+    for (option, log) in [("receipt", "out.sizes"), ("settings", "SET.sizes")] {
+        case.write("set.sizes", MINE);
+        let other = [("--receipt", "out.sizes"), ("--settings", "set.sizes")];
+        let mut args = vec!["record-sizes".to_owned()];
+        for (name, value) in [
+            ("--role", "executor".to_owned()),
+            ("--policy", case.text("policy.toml")),
+            ("--instructions", case.text("instructions.toml")),
+            ("--recorder", case.text("hook.exe")),
+            ("--work-folder", case.work()),
+            ("--size-log", case.text(log)),
+        ] {
+            args.extend([name.to_owned(), value]);
+        }
+        for (name, value) in other {
+            args.extend([name.to_owned(), case.text(value)]);
+        }
+        let error = run(&args).unwrap_err();
+        assert!(error.contains(&format!("the --{option} file")), "{error}");
+    }
+}
+
+#[test]
+fn a_sizes_target_the_recorder_cannot_use_is_refused() {
+    let case = Case::new("command-record-kind");
+    case.sandbox.dir("in/folder.sizes");
+    let error = record(&case, "executor", "folder.sizes", None).unwrap_err();
+    assert!(error.contains("regular file"), "{error}");
+
+    #[cfg(unix)]
+    {
+        case.write("real.sizes", "");
+        assert!(common::symlink(
+            &case.path("linked.sizes"),
+            &case.path("real.sizes")
+        ));
+        let error = record(&case, "executor", "linked.sizes", None).unwrap_err();
+        assert!(error.contains("regular file"), "{error}");
+    }
+}
+
+#[test]
+fn the_registered_sizes_file_has_its_folder_links_resolved() {
+    let case = Case::new("command-record-alias");
+    let logs = case.sandbox.dir("logs-real");
+    let alias = case.sandbox.path("logs-alias");
+    folder_link(&alias, &logs);
+    let log = alias.join("a.sizes").to_str().unwrap().to_owned();
+    let shown = record_at(&case, "executor", case.work(), log.clone(), None).unwrap();
+    let code = code_of(&shown);
+    record_at(&case, "executor", case.work(), log, Some(&code)).unwrap();
+
+    let written = settings_of(&case);
+    let registered = written["hooks"]["PostToolUse"][0]["hooks"][0]["args"][2]
+        .as_str()
+        .unwrap();
+    assert!(!registered.contains("logs-alias"), "{registered}");
+    assert!(registered.contains("logs-real"), "{registered}");
+}
+
+#[test]
+fn recording_needs_no_compaction_command() {
+    let case = Case::new("command-record-no-commands");
+    let listed = r#"commands = ["git status", "git log", "ls"]"#;
+    let policy = fs::read_to_string(case.path("policy.toml")).unwrap();
+    assert!(policy.contains(listed));
+    case.write("policy.toml", &policy.replace(listed, "commands = []"));
+    record(&case, "executor", "before.sizes", None).unwrap();
+    let error = case.enable("executor", None).unwrap_err();
+    assert!(error.contains("NotListed"), "{error}");
+}
+
+#[test]
+fn another_sizes_file_replaces_the_recorder_in_a_shared_group() {
+    let case = Case::new("command-record-shared");
+    let code = code_of(&record(&case, "executor", "before.sizes", None).unwrap());
+    record(&case, "executor", "before.sizes", Some(&code)).unwrap();
+    let mine = serde_json::json!({"type": "command", "command": "mine"});
+    let mut settings = settings_of(&case);
+    let handlers = settings["hooks"]["PostToolUse"][0]["hooks"].as_array_mut();
+    handlers.unwrap().push(mine.clone());
+    case.write("settings.json", &settings.to_string());
+
+    fs::rename(case.path("receipt.json"), case.path("first.json")).unwrap();
+    let shown = record(&case, "executor", "after.sizes", None).unwrap();
+    record(&case, "executor", "after.sizes", Some(&code_of(&shown))).unwrap();
+    let groups = settings_of(&case)["hooks"]["PostToolUse"].clone();
+    let text = groups.to_string();
+    assert!(!text.contains("before.sizes"), "{text}");
+    assert_eq!(text.matches("after.sizes").count(), 1, "{text}");
+    assert_eq!(groups[0]["hooks"], serde_json::json!([mine]));
 }

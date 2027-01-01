@@ -1,6 +1,6 @@
 use ads_core::integrations::{
-    Blocker, DEFAULT_REGISTRY, EnableRequest, Registry, ScanOutcome, StatusLineEnable,
-    disable_status_line, enable_status_line,
+    Blocker, DEFAULT_REGISTRY, EnableRequest, HandReview, NO_REMOTE_DATA, Registry, ScanOutcome,
+    StatusLineEnable, disable_status_line, enable_status_line,
 };
 use ads_core::settings_key::KeyError;
 
@@ -17,14 +17,32 @@ fn request(id: &str) -> EnableRequest<'_> {
         id,
         wants_enabled: true,
         tool_is_claude: true,
-        restricted_profile: false,
+        work_folders: &["C:/work/repo"],
+        restricted_folders: &[],
         scan: ScanOutcome::Safe {
             integration: id.into(),
             version: "1.0.0".into(),
         },
+        hand_review: Some(HandReview {
+            integration: id.into(),
+            version: "1.0.0".into(),
+        }),
         existing_status_line: false,
         enabled: &[],
+        acknowledged: accepted(id),
     }
+}
+
+/// The catalog statement of `id`, as a user who accepted it would send it back.
+fn accepted(id: &str) -> &'static [String] {
+    let registry = registry();
+    let item = registry.get(id).unwrap();
+    [&item.remote_data, &item.telemetry, &item.maintenance_notice]
+        .into_iter()
+        .filter(|text| !text.is_empty() && *text != NO_REMOTE_DATA)
+        .cloned()
+        .collect::<Vec<_>>()
+        .leak()
 }
 
 fn enable(request: &EnableRequest<'_>, document: &str) -> Result<StatusLineEnable, KeyError> {

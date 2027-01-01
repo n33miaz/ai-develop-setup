@@ -1,23 +1,24 @@
 use crate::{
     EventLog, StorageConfig, StorageError,
-    event_log_tests::{MemoryAnchor, data_ct, flip_in_file, keys, tamper, tamper_with},
+    event_log_tests::{MemoryAnchor, data_ct, flip_in_file, keys, tamper},
     log::{MAX_REMEMBERED_STREAMS, ROWS_READ},
     queue::queue_stream,
 };
 use ads_contracts::{CommonIdV1, EventEnvelopeV1};
 use ads_core::gate::{GateJournal, Id, JournalError};
+use rusqlite::{Connection, config::DbConfig};
 use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 /// A database folder inside the repository's `.test-tmp`, removed file by file on drop.
-struct Fixture {
+pub(crate) struct Fixture {
     dir: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.test-tmp");
         std::fs::create_dir_all(&root).unwrap();
@@ -37,7 +38,7 @@ impl Fixture {
         }
     }
 
-    fn db(&self) -> PathBuf {
+    pub(crate) fn db(&self) -> PathBuf {
         self.dir.join("audit.db")
     }
 }
@@ -56,7 +57,11 @@ impl Drop for Fixture {
     }
 }
 
-fn open(path: &Path, anchor: &MemoryAnchor, config: &str) -> Result<EventLog, StorageError> {
+pub(crate) fn open(
+    path: &Path,
+    anchor: &MemoryAnchor,
+    config: &str,
+) -> Result<EventLog, StorageError> {
     EventLog::open(
         path,
         &StorageConfig::from_toml_str(config).unwrap(),
@@ -344,6 +349,8 @@ fn over_the_cap_only_one_replayable_stop_enters() {
 /// also before the gate journal).
 fn back_to_version(path: &Path, version: i64) {
     let c = rusqlite::Connection::open(path).unwrap();
+    c.execute_batch(crate::migrate::DROP_HANDOFF_ARTIFACTS_SQL)
+        .unwrap();
     c.execute_batch(crate::migrate::DROP_QUEUE_BINDING_SQL)
         .unwrap();
     if version == 4 {
@@ -702,11 +709,16 @@ fn a_missing_queue_row_stops_a_repeated_read() {
 }
 
 /// The bytes of the database after `change`, with the first page still counting the commits of
-/// the original, so putting them in place announces nothing.
-fn changed_copy(fixture: &Fixture, change: impl FnOnce(&Path)) -> Vec<u8> {
+/// the original, so putting them in place announces nothing. The triggers are turned off, not
+/// dropped: an open handle keeps the first page, so the schema pages must not move.
+fn changed_copy(fixture: &Fixture, change: impl FnOnce(&Connection)) -> Vec<u8> {
     let copy = fixture.dir.join("copy.db");
     std::fs::copy(fixture.db(), &copy).unwrap();
-    change(&copy);
+    let c = Connection::open(&copy).unwrap();
+    c.set_db_config(DbConfig::SQLITE_DBCONFIG_ENABLE_TRIGGER, false)
+        .unwrap();
+    change(&c);
+    c.close().unwrap();
     let mut bytes = std::fs::read(&copy).unwrap();
     std::fs::remove_file(&copy).unwrap();
     let whole = std::fs::read(fixture.db()).unwrap();
@@ -727,8 +739,9 @@ fn a_queue_tail_removed_in_the_file_stops_a_repeated_read() {
     let fixture = Fixture::new();
     let anchor = MemoryAnchor::default();
     drop(queue_before_others(&fixture, &anchor, 20));
-    let bytes = changed_copy(&fixture, |cut| {
-        tamper(cut, "DELETE FROM event WHERE position = 6", None)
+    let bytes = changed_copy(&fixture, |c| {
+        let cut = c.execute("DELETE FROM event WHERE position = 6", []);
+        assert_eq!(cut, Ok(1));
     });
     let log = open(&fixture.db(), &anchor, "").unwrap();
     read_back(&log).unwrap();
@@ -879,19 +892,17 @@ fn a_queue_replaced_by_another_valid_copy_stops_a_repeated_read() {
         log.append(&other_event(seq)).unwrap();
     }
     drop(log);
-    let bytes = changed_copy(&fixture, |copy| {
-        tamper_with(copy, |c| {
-            c.execute("ATTACH ?1 AS fork", [fork.to_str().unwrap()])
-                .unwrap();
-            let changed = c.execute(
-                "UPDATE event SET (nonce, data_ct, chain) =
+    let bytes = changed_copy(&fixture, |c| {
+        c.execute("ATTACH ?1 AS fork", [fork.to_str().unwrap()])
+            .unwrap();
+        let changed = c.execute(
+            "UPDATE event SET (nonce, data_ct, chain) =
                      (SELECT nonce, data_ct, chain FROM fork.event WHERE position = 6)
                  WHERE position = 6",
-                [],
-            );
-            assert_eq!(changed, Ok(1));
-            c.execute("DETACH fork", []).unwrap();
-        });
+            [],
+        );
+        assert_eq!(changed, Ok(1));
+        c.execute("DETACH fork", []).unwrap();
     });
     std::fs::remove_file(&fork).unwrap();
 

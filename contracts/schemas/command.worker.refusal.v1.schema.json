@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:command:worker.refusal:1",
+  "title": "Recusa remota do trabalhador",
+  "description": "Código fechado e sem texto livre para a recusa remota de worker.claim:1 ou worker.result:1. Não contém identidade, fila, caminho nem conteúdo da tarefa.",
+  "type": "string",
+  "enum": [
+    "role_disabled",
+    "unknown_worker",
+    "revoked_worker",
+    "queue_unavailable",
+    "conflict",
+    "lease_id_in_use",
+    "not_holder",
+    "lease_expired",
+    "lease_ended"
+  ],
+  "examples": ["queue_unavailable"]
+}

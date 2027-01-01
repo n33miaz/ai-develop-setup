@@ -13,9 +13,15 @@ use ads_contracts::{
 use crate::handoff::{
     Consent, ConsentError, ContextUsage, Decision, HandoffPolicy, verify_consent,
 };
+use crate::handoff_proposal::CheckedDocument;
 use crate::refusal::{AcceptError, Offer};
 use crate::routing::Route;
 use crate::timestamp::instant_key;
+
+/// Whether two timestamps name the same instant, however their fraction is spelled.
+pub fn same_instant(left: &CommonTimestampV1, right: &CommonTimestampV1) -> bool {
+    instant_key(left.as_str()).is_some_and(|key| instant_key(right.as_str()) == Some(key))
+}
 
 fn next_number(current: u64) -> Option<RecordSessionHandoffV2Number> {
     RecordSessionHandoffV2Number::new(current.checked_add(1)?).ok()
@@ -78,6 +84,8 @@ pub enum AppendError {
     Accept(AcceptError),
     /// The handoff policy does not allow a context or account-switch handoff.
     Policy,
+    /// The record or the chain does not match the checked document and its place.
+    OtherDocument,
     Chain(ChainError),
 }
 
@@ -87,6 +95,7 @@ impl fmt::Display for AppendError {
             Self::Consent(error) => write!(f, "handoff consent refused: {error}"),
             Self::Accept(error) => write!(f, "refusal handoff not accepted: {error}"),
             Self::Policy => f.write_str("the handoff policy does not allow the handoff"),
+            Self::OtherDocument => f.write_str("the record names another state document"),
             Self::Chain(error) => write!(f, "invalid handoff chain: {error}"),
         }
     }
@@ -98,16 +107,19 @@ impl Error for AppendError {
             Self::Consent(error) => Some(error),
             Self::Accept(error) => Some(error),
             Self::Chain(error) => Some(error),
-            Self::Policy => None,
+            Self::Policy | Self::OtherDocument => None,
         }
     }
 }
 
-/// Appends a context or account-switch handoff after validating consent, policy and the full chain.
+/// Appends a context or account-switch handoff after validating consent, policy, state document and
+/// the full chain. `document` comes from the offer: [`crate::handoff_proposal::proposed`] or
+/// [`crate::handoff_proposal::account_switch`].
 /// The caller supplies the lineage owner and the acceptance from its authenticated log.
 pub fn append_handoff(
     chain: &mut Vec<RecordSessionHandoffV2>,
     record: RecordSessionHandoffV2,
+    document: &CheckedDocument,
     owner_id: &CommonIdV1,
     policy: &HandoffPolicy,
     event: &EventSessionHandoffV4,
@@ -122,7 +134,10 @@ pub fn append_handoff(
     if policy.evaluate(record.trigger, Some(full), Consent::Granted) != Decision::Proceed {
         return Err(AppendError::Policy);
     }
-    push_validated(chain, record)
+    if !document.is_named_by(&record) {
+        return Err(AppendError::OtherDocument);
+    }
+    push_validated(chain, record, document)
 }
 
 /// Appends a model refusal handoff once `offer` accepts the record and the full chain is valid,
@@ -139,21 +154,62 @@ pub fn append_refusal_handoff(
     let route = offer
         .accept(policy, &record, event, choice, owner_at)
         .map_err(AppendError::Accept)?;
-    push_validated(chain, record)?;
+    push_validated(chain, record, &offer.document)?;
     Ok(route)
 }
 
-/// Leaves the chain unchanged unless it stays valid with `record` at its end.
+/// Leaves the chain unchanged unless it stays valid with `record` at its end and `document` was
+/// checked against its last handoff.
 fn push_validated(
     chain: &mut Vec<RecordSessionHandoffV2>,
     record: RecordSessionHandoffV2,
+    document: &CheckedDocument,
 ) -> Result<(), AppendError> {
+    let follows = document.follows(chain);
     chain.push(record);
-    let result = validate_chain(chain).map_err(AppendError::Chain);
+    let mut result = validate_chain(chain).map_err(AppendError::Chain);
+    if result.is_ok() && !follows {
+        result = Err(AppendError::OtherDocument);
+    }
     if result.is_err() {
         chain.pop();
     }
     result
+}
+
+/// Place of a session in its chain: its number and the document that opened it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionPosition {
+    pub number: u64,
+    /// `None` only for the first session.
+    pub previous_document_id: Option<CommonIdV1>,
+}
+
+/// Where `session_id` stands in `chain`, after validating the whole chain.
+///
+/// With no handoff yet the session is the first one. `None` means a chain that does not contain the
+/// session, so it is never mistaken for a new lineage.
+pub fn session_position(
+    chain: &[RecordSessionHandoffV2],
+    session_id: &CommonIdV1,
+) -> Result<Option<SessionPosition>, ChainError> {
+    validate_chain(chain)?;
+    let opened = chain
+        .iter()
+        .find(|record| &record.target_session_id == session_id);
+    if let Some(record) = opened {
+        return Ok(Some(SessionPosition {
+            number: record.number.get(),
+            previous_document_id: Some(record.state_document_id.clone()),
+        }));
+    }
+    let first = chain
+        .first()
+        .is_none_or(|record| &record.source_session_id == session_id);
+    Ok(first.then_some(SessionPosition {
+        number: 1,
+        previous_document_id: None,
+    }))
 }
 
 /// Validate a complete chain in order from the first handoff.

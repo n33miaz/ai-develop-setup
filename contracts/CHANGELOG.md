@@ -2,6 +2,18 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2027-01-01
+
+- Contratos novos `event.worker.enrolled:1` e `event.worker.revoked:1`: a inscrição de um segundo computador como trabalhador, com a chave pública e o que ele pode receber, e a revogação dele. Só pela interface local, no stream único `worker/registry`.
+
+## 2026-12-30
+
+- Contrato novo `command.worker.refusal:1`: códigos fechados de recusa remota para `worker.claim:1` e `worker.result:1`, sem texto livre nem dados de identidade, fila ou caminho.
+
+## 2026-12-28
+
+- Contrato novo (`:1`): registro `record.graph`, o documento do grafo do espaço de trabalho: nós, arestas por índice e contadores do que ficou de fora. Ainda sem produtor nem comando.
+
 ## 2026-12-26
 
 - Contratos novos (`:1`): registro `record.inbox-counts`, com as contagens da caixa de entrada por urgência e idade, comando `inbox.get`, só com `_meta`, e a resposta `inbox.get.response`, com o registro ou `null`. O texto dos itens fica de fora.
@@ -16,6 +28,7 @@ Formato: uma seção por data. Contrato novo, campo opcional acrescentado, vers�
 ## 2026-12-23
 
 - Contratos novos `command.worker.claim:1`, `command.worker.claim.response:1` e `command.worker.result:1`: um segundo computador do mesmo dono pede uma tarefa da fila, recebe uma concessão com prazo e a encerra ([ADR 0038](../docs/adr/0038-worker-role-for-a-second-machine.md)). Só origem remota. Ainda sem consumidor.
+- Campo opcional acrescentado (a versão não muda): `command.queue.get.response:3`: `halted` (etapa e código do erro), presente quando o núcleo desistiu de repetir o despacho ou a recuperação após reinício.
 - Campo opcional acrescentado (a versão não muda): `command.queue.get.response:2`: `running_session_id`, o id da sessão da tarefa em `running`, para o dono assistir, escrever nela ou fechá-la.
 
 ## 2026-12-08

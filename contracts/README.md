@@ -125,7 +125,7 @@ O `stream` de um evento é `<família>/<id>`, e o `<id>` é o da entidade que o 
 | `effects` | `action_id` |
 | `closure` | `action_id` |
 
-`host` e `usage` ficam fora da regra: o stream deles agrupa por máquina ou por tarefa, e nem todo evento dessas famílias leva esse identificador em `data`.
+`host` e `usage` ficam fora da regra: o stream deles agrupa por máquina ou por tarefa, e nem todo evento dessas famílias leva esse identificador em `data`. `worker` também: há um stream só, `worker/registry`, que o próprio Schema fixa.
 
 ## Passagem entre sessões
 
@@ -418,6 +418,7 @@ Quando `config_directory` está presente, o registro contém caminho do usuário
 | `urn:ads:command:worker.claim:1` | Um segundo computador do mesmo dono pede no máximo uma tarefa de uma fila. Só origem remota; a identidade é o aparelho que assinou ([ADR 0038](../docs/adr/0038-worker-role-for-a-second-machine.md)). |
 | `urn:ads:command:worker.claim.response:1` | A concessão com prazo, sem caminho nem credencial, ou `null` se não há tarefa. `replayed` marca a mesma concessão devolvida de novo. |
 | `urn:ads:command:worker.result:1` | Encerra a concessão, com o commit entregue ou o motivo da falha numa lista fechada. A resposta é `command.response:2`. |
+| `urn:ads:command:worker.refusal:1` | Código de recusa remoto fechado para `worker.claim:1` e `worker.result:1`, sem mensagem, identidade, fila, caminho ou conteúdo da tarefa. |
 
 ### API local
 
@@ -519,6 +520,13 @@ Os comandos estendem `urn:ads:command:request:1` com `allOf`, fixam `method` e f
 | `urn:ads:event:queue.created:2` | A fila foi criada parada com a política inicial completa. |
 | `urn:ads:event:queue.enabled:1` | O dono ligou a fila. |
 | `urn:ads:event:queue.stopped:1` | A fila parou, pelo dono ou pelo daemon, com o motivo. |
+
+### Eventos do trabalhador
+
+| URN | Significado |
+|---|---|
+| `urn:ads:event:worker.enrolled:1` | O dono inscreveu um segundo computador como trabalhador, com a chave pública de assinatura, as filas, os apelidos, as ferramentas e o limite próprio de concessões, ou `null` para o da política ([ADR 0038](../docs/adr/0038-worker-role-for-a-second-machine.md)). |
+| `urn:ads:event:worker.revoked:1` | O dono revogou o trabalhador. É definitivo: nem o identificador nem a chave voltam a ser inscritos. |
 
 ### Eventos de aprovação
 
@@ -622,6 +630,7 @@ regra do validador confere isso nos eventos, e o núcleo ainda não emite a
 | `urn:ads:record:update-manifest:1` | O que o CI publica a cada junção: qual build é, de qual commit saiu e o SHA-256 de cada arquivo. O lançador confere a assinatura do manifesto (arquivo à parte, sobre os bytes exatos deste JSON) com a chave pública embutida e depois o digest de cada arquivo, antes de trocar qualquer coisa. |
 | `urn:ads:manifest:package:1` | O manifesto que acompanha o zip do pacote de instalação: versão, nome, tamanho e SHA-256 do zip e, de cada arquivo dentro dele, caminho, tamanho e SHA-256 em hexadecimal minúsculo, sem prefixo. Sem SHA-256 o instalador não confere nada, por isso nenhum dos dois pode faltar. A assinatura fica em arquivo à parte. |
 | `urn:ads:manifest:instructions:1` | Os parâmetros de `defaults/instructions.toml`: texto comum e seus marcadores, teto de bytes do texto renderizado, marcadores do bloco gerenciado, origem da regra de autoria (o `ai_attribution` do devflow), pastas restritas (vazia por padrão) e um alvo por ferramenta da tabela fechada da ADR 0031 (Claude, Codex, Gemini) com o nome do arquivo de instruções. O teste de contrato lê o TOML e confere contra este Schema. |
+| `urn:ads:record:graph:1` | Grafo do espaço de trabalho ([modelo do núcleo](../crates/core/src/graph.rs)): nós, arestas por índice e a contagem do que ficou de fora. Os campos permitidos dependem do tipo: nós do espaço de trabalho e `memory` exigem `source_path` e `id` em forma de caminho relativo; `folder` e `opaque` não levam `date` nem `size`; `github` não leva `source_path`, `date` nem `size`, e o `id` é `owner/repository#number` em minúsculas. O `id` de um nó é único só dentro da sua família: espaço de trabalho (`file`, `folder`, `report`, `decision`, `opaque`), `memory`, `task` e `github`. Quem produz é o comando [`ads-graph-export`](../crates/adapters/workspace/README.md). |
 | `urn:ads:record:organize-plan:1` | Plano de organização de uma pasta: movimentos de arquivos para subpastas por categoria, cada um com origem, destino, local da cópia de segurança e consentimento próprio, tudo relativo à pasta escolhida. Com `dry_run` verdadeiro nenhum item pode estar consentido. Quem planeja é o núcleo ([`organize`](../crates/core/src/organize.rs)); o plano não executa nada. |
 | `urn:ads:record:organize-portable:1` | Movimentos aprovados de um plano de organização, só por nome do arquivo e categoria, para outra máquina: sem caminho e sem consentimento. |
 | `urn:ads:record:update-status:1` | Estado visível da auto-atualização, escrito pelo lançador: o que está rodando, a versão anterior guardada, a candidata em andamento, a prova depois da troca, as quedas contadas e as versões bloqueadas. Baixando, conferindo e trocando têm candidata; em prova há prazo; falha traz código de erro. |

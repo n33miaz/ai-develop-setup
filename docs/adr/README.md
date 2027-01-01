@@ -39,9 +39,9 @@ Uma decisão por arquivo. Número nunca é reutilizado; decisão substituída ga
 | [0033](0033-maintainer-bypass-limited-to-pull-requests.md) | 0033. Maintainer bypass limited to pull requests (substitui a 0028) | aceita em 05/12/2026 |
 | [0034](0034-resume-after-usage-limit.md) | 0034. Resume after the usage limit (esclarece a 0027) | proposta |
 | [0035](0035-tool-access-for-headless-agents.md) | 0035. Tool access for headless agents (CLI first, MCP on demand) | proposta |
-| [0036](0036-memory-layers.md) | 0036. Memory layers: one source per kind of information (complementa a 0027 e a 0031) | proposta |
-| [0037](0037-queue-task-execution.md) | 0037. Queue task execution (`queue.add` e executor, em duas fatias) | proposta |
+| [0036](0036-memory-layers.md) | 0036. Memory layers: one source per kind of information (complementa a 0027 e a 0031) | aceita em 01/01/2027 |
+| [0037](0037-queue-task-execution.md) | 0037. Queue task execution (`queue.add` e executor, em duas fatias) | aceita em 01/01/2027 |
 | [0038](0038-worker-role-for-a-second-machine.md) | 0038. Worker role for a second machine (complementa a 0023 e a 0037) | proposta |
-| [0039](0039-daemon-readiness-check-after-update.md) | 0039. Daemon readiness check after an update (detalha a 0015) | proposta |
-| [0040](0040-native-session-recorder.md) | 0040. Native session recorder (complementa a 0036) | proposta |
+| [0039](0039-daemon-readiness-check-after-update.md) | 0039. Daemon readiness check after an update (detalha a 0015) | aceita em 01/01/2027 |
+| [0040](0040-native-session-recorder.md) | 0040. Native session recorder (complementa a 0036) | aceita em 01/01/2027 |
 | [0041](0041-status-line-settings-writes.md) | 0041. Status line settings writes (substituiria em parte a 0031 e a 0022) | proposta |

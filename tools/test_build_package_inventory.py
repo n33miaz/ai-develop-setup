@@ -1,3 +1,4 @@
+import re
 import shutil
 import unittest
 from pathlib import Path
@@ -20,7 +21,7 @@ class PackageTest(PackageTestCase):
     def test_inventory_accepts_minimal_windows_package(self):
         _, manifest_path = build_package.build(self.inventory_source("ok"), "0.1.0", self.root / "inv")
         found = build_package.check_inventory(build_package.load_manifest(manifest_path))
-        self.assertEqual(found, ["ads-launcher.exe", "ads-daemon.exe", "ads-ptyhost.exe", "ads-shell.exe", "ads-status-line.exe"])
+        self.assertEqual(found, ["ads-launcher.exe", "ads-daemon.exe", "ads-ptyhost.exe", "ads-shell.exe", "ads-status-line.exe", "ads-role-hook.exe"])
         self.assertEqual(build_package.main(["inventory", "--manifest", str(manifest_path)]), 0)
 
     def test_stage_copies_only_selected_release_binaries(self):
@@ -72,6 +73,11 @@ class PackageTest(PackageTestCase):
         for key in ("daemon_program", "ptyhost_program", "shell_program"):
             line = next(row for row in text.splitlines() if row.startswith(key))
             self.assertIn(line.split('"')[1], build_package.WINDOWS_COMPONENTS)
+
+    def test_package_has_the_role_hook_the_daemon_looks_for(self):
+        source = Path(__file__).resolve().parent.parent / "crates/adapters/claude/src/role_launch.rs"
+        [name] = re.findall(r'ROLE_HOOK_PROGRAM: &str = "([^"]+)"', source.read_text(encoding="utf-8"))
+        self.assertIn(name, build_package.WINDOWS_COMPONENTS)
 
     def fixture_dir(self):
         return Path(__file__).resolve().parent / "package" / "fixture"

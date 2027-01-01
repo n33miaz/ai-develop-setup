@@ -5,6 +5,7 @@ mod recover;
 use ads_contracts::daemon_exit::HOST_UNAVAILABLE;
 use ads_core::vault::Vault;
 use ads_daemon::api::{ApiError, InboxFile, LocalApi};
+use ads_daemon::pairing::PairingRequest;
 use ads_daemon::pty_client::{ClientConfig, ClientError, PtyClient};
 use ads_daemon::startup::{InstanceLock, attach_product_controls, load_config};
 use ads_daemon::tool_launcher::ToolLauncher;
@@ -16,6 +17,22 @@ fn print_launch_url(url: &mut String, out: &mut impl std::io::Write) -> std::io:
     let result = writeln!(out, "{url}").and_then(|()| out.flush());
     url.zeroize();
     result
+}
+
+/// Shows what the user must read first, then announces on `out` that the daemon is ready.
+fn announce<T, E: Into<Box<dyn std::error::Error>>>(
+    desktop: bool,
+    line: &mut String,
+    show: impl FnOnce() -> Result<T, E>,
+    out: &mut impl std::io::Write,
+) -> Result<T, Box<dyn std::error::Error>> {
+    let shown = show().map_err(Into::into)?;
+    let printed = print_launch_url(line, out);
+    // A closed or unavailable window must not interrupt the daemon.
+    if !desktop {
+        printed.map_err(|_| ApiError::Unavailable)?;
+    }
+    Ok(shown)
 }
 
 #[cfg_attr(
@@ -42,6 +59,10 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         let recovery = recover::Request::take(&mut args)?;
         let desktop = args.next_if(|arg| arg == "--desktop").is_some();
         let without_storage = args.next_if(|arg| arg == "--without-storage").is_some();
+        let pairing = PairingRequest::take(&mut args)?;
+        if let Some(request) = &pairing {
+            request.check_output(&std::io::stderr())?;
+        }
         let args = args.map(|arg| arg.into_string().map_err(|_| "invalid daemon argument"));
         let (config, host_config, tools, storage, api_adapter) =
             load_config(args.collect::<Result<Vec<_>, _>>()?.into_iter())?;
@@ -84,6 +105,7 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         .map_err(|_| ClientError::Transport)??;
         let workdirs = launcher.check_workdirs(|warning| eprintln!("{warning}"));
         let max_list_bytes = config.approval_list_max_bytes;
+        let pairing_seconds = config.pairing_code_seconds;
         let inbox = InboxFile::from_config(&config, std::env::home_dir().as_deref());
         let api = LocalApi::bind(config, host, Arc::new(launcher)).await?;
         let api = api.with_usage(ads_daemon::api_calls::startup_usage(&tools, api_calls));
@@ -104,15 +126,23 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
                 max_list_bytes,
             )
         };
-        if desktop {
-            let mut bootstrap = zeroize::Zeroizing::new(api.desktop_bootstrap()?);
-            // A closed or unavailable window must not interrupt the daemon.
-            let _ = print_launch_url(&mut bootstrap, &mut std::io::stdout());
+        let mut line = zeroize::Zeroizing::new(if desktop {
+            api.desktop_bootstrap()?
         } else {
-            let mut url = zeroize::Zeroizing::new(api.launch_url()?);
-            print_launch_url(&mut url, &mut std::io::stdout())
-                .map_err(|_| ApiError::Unavailable)?;
-        }
+            api.launch_url()?
+        });
+        // Held for the whole run: the code is valid only while this value exists. Standard
+        // output carries only the launch line.
+        let _pairing = announce(
+            desktop,
+            &mut line,
+            || {
+                pairing
+                    .map(|request| request.show(pairing_seconds, &mut std::io::stderr()))
+                    .transpose()
+            },
+            &mut std::io::stdout(),
+        )?;
         Ok(api.run().await?)
     }
     .await;
@@ -152,5 +182,18 @@ mod tests {
         let mut url = original.to_owned();
         assert!(print_launch_url(&mut url, &mut Broken).is_err());
         assert!(url.is_empty());
+    }
+
+    #[test]
+    fn nothing_is_announced_when_the_pairing_code_cannot_be_shown() {
+        use super::announce;
+        use ads_daemon::pairing::PairingError;
+        for desktop in [false, true] {
+            let mut line = "launch line".to_owned();
+            let mut out = Vec::new();
+            let show = || Err::<(), _>(PairingError::Output);
+            assert!(announce(desktop, &mut line, show, &mut out).is_err());
+            assert!(out.is_empty(), "desktop: {desktop}");
+        }
     }
 }

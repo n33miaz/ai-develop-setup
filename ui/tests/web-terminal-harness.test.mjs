@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
+import { spawnSync } from 'node:child_process'
+import { EventEmitter, once } from 'node:events'
 import fs from 'node:fs/promises'
 import {
   lstat,
@@ -303,6 +304,300 @@ test('the browser launch keeps the scratch fallback without a short socket path'
   }
   const launched = await launchRecordingBrowser(t, paths, { PATH: 'bin' })
   assert.equal(launched.env.TMPDIR, paths.scratch)
+})
+
+// A launcher that fails a number of times, leaving a port file behind, before it works.
+async function launchFlakyBrowser(t, failures, env, unanswered = 0) {
+  const fixture = await createScratchFixture()
+  t.after(() => removeScratchFixture(fixture))
+  t.mock.method(console, 'warn', () => {})
+  let dropped = 0
+  const server = createHttpServer((request, response) => {
+    // A browser that dies before answering leaves the request without a response.
+    if (dropped < unanswered) {
+      dropped++
+      return request.socket.destroy()
+    }
+    const page = { type: 'page', webSocketDebuggerUrl: 'ws://127.0.0.1/devtools/page/test' }
+    response.end(JSON.stringify([page]))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => new Promise((done) => server.close(done)))
+  const stalePorts = []
+  let launches = 0
+  const launcher = (devToolsPort) => () => {
+    const launch = ++launches
+    return {
+      child: {},
+      async waitForReady() {
+        stalePorts.push(await readFile(devToolsPort, 'utf8').catch(() => undefined))
+        if (launch <= Math.max(failures, unanswered)) await writeFile(devToolsPort, 'stale')
+        if (launch > failures) return String(server.address().port)
+        throw new Error(`launch ${launch} failed`)
+      },
+    }
+  }
+  const result = withTestDirectory(fixture, (paths) =>
+    startBrowser(launcher(paths.devToolsPort), paths, env),
+  )
+  return { result, stalePorts, launches: () => launches }
+}
+
+test('a failed browser launch is retried without the earlier port', async (t) => {
+  const { result, stalePorts, launches } = await launchFlakyBrowser(t, 1, {})
+  assert.equal(await result, 'ws://127.0.0.1/devtools/page/test')
+  assert.equal(launches(), 2)
+  assert.deepEqual(stalePorts, [undefined, undefined])
+})
+
+test('a browser that never answers the page query is launched again', async (t) => {
+  const { result, stalePorts, launches } = await launchFlakyBrowser(t, 0, {}, 1)
+  assert.equal(await result, 'ws://127.0.0.1/devtools/page/test')
+  assert.equal(launches(), 2)
+  assert.deepEqual(stalePorts, [undefined, undefined])
+})
+
+// A child that ends only on the listed signal, or never.
+function stubbornChild(endsOn) {
+  const signals = []
+  const child = Object.assign(new EventEmitter(), {
+    pid: 1,
+    exitCode: null,
+    signalCode: null,
+    kill(signal = 'SIGTERM') {
+      signals.push(signal)
+      if (signal !== endsOn) return
+      child.signalCode = signal
+      queueMicrotask(() => child.emit('exit', null, signal))
+    },
+    unref() {},
+  })
+  return { child, signals }
+}
+
+test('stopping a process that ignores the first signal forces it', { timeout: 5000 }, async () => {
+  const { child, signals } = stubbornChild('SIGKILL')
+  await stop(child, 20)
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'])
+})
+
+test('stopping a process that never exits fails by the deadline', { timeout: 5000 }, async () => {
+  const { child, signals } = stubbornChild()
+  await assert.rejects(stop(child, 20), { message: 'Test process did not exit' })
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'])
+  assert.equal(child.listenerCount('exit'), 0)
+})
+
+test(
+  'a process that never exits does not keep the others running',
+  { timeout: 20000 },
+  async (t) => {
+    const started = []
+    let kill
+    t.after(async () => {
+      if (kill) started[1].kill = kill
+      for (const child of started) await stop(child)
+    })
+    await assert.rejects(
+      withTestProcesses(async (start) => {
+        for (let i = 0; i < 2; i++) {
+          const { child } = start(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+            env: {},
+          })
+          started.push(child)
+          await once(child, 'spawn')
+        }
+        // Processes stop in reverse order, so the second one is stopped first.
+        kill = started[1].kill
+        started[1].kill = () => true
+      }, 200),
+      { message: 'Test process did not exit' },
+    )
+    assert.ok(started[0].exitCode !== null || started[0].signalCode !== null)
+  },
+)
+
+for (const [value, attempts] of [
+  [undefined, 3],
+  ['1', 1],
+  ['5', 5],
+  ['0', 3],
+  ['many', 3],
+]) {
+  test(`browser launch attempts set to ${value} stop after ${attempts}`, async (t) => {
+    const env = { BROWSER_LAUNCH_ATTEMPTS: value }
+    const { result, launches } = await launchFlakyBrowser(t, Infinity, env)
+    await assert.rejects(result, { message: `launch ${attempts} failed` })
+    assert.equal(launches(), attempts)
+  })
+}
+
+test('a launch retry continues when the port file vanishes before removal', async (t) => {
+  let vanished = 0
+  const mock = t.mock.method(fs, 'unlink', async (path) => {
+    // Another process removes the file between the lookup and this removal.
+    if (path.endsWith('DevToolsActivePort') && !vanished++) await unlinkFile(path)
+    return unlinkFile(path)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const { result, launches } = await launchFlakyBrowser(t, 1, {})
+  assert.equal(await result, 'ws://127.0.0.1/devtools/page/test')
+  assert.equal(launches(), 2)
+  assert.equal(vanished, 1)
+})
+
+for (const replacement of ['directory', 'link']) {
+  test(`a launch retry keeps the port of a profile replaced by a ${replacement}`, async (t) => {
+    const fixture = await createScratchFixture()
+    const profile = join(fixture, '.test-tmp', 'browser-profile')
+    const original = join(fixture, 'original-profile')
+    const other = replacement === 'link' ? join(fixture, 'other-profile') : profile
+    const port = join(other, 'DevToolsActivePort')
+    t.after(async () => {
+      await ignoreMissing(unlink(port))
+      if (replacement === 'link') await ignoreMissing(unlink(profile))
+      await ignoreMissing(rmdir(other))
+      await ignoreMissing(rmdir(original))
+      await removeScratchFixture(fixture)
+    })
+    t.mock.method(console, 'warn', () => {})
+    let launches = 0
+    const start = () => ({
+      child: {},
+      async waitForReady() {
+        if (++launches === 1) {
+          await fs.rename(profile, original)
+          await mkdir(other)
+          if (replacement === 'link') await fs.symlink(other, profile, 'junction')
+          await writeFile(port, 'other')
+        }
+        throw new Error(`launch ${launches} failed`)
+      },
+    })
+    const failure = await withTestDirectory(
+      fixture,
+      (paths) => startBrowser(start, paths, {}),
+      () => {},
+    ).catch((error) => error)
+    assert.deepEqual(await readdir(other), ['DevToolsActivePort'])
+    assert.equal(await readFile(port, 'utf8'), 'other')
+    assert.equal(failure.code, 'DIRECTORY_CHANGED')
+    assert.equal(launches, 1)
+  })
+}
+
+const stubHarness = `
+export const stop = async () => {}
+export const cdpRequests = () => {}
+export const until = async () => {}
+export const withTestProcesses = (run) =>
+  run((_program, args) => ({
+    child: {},
+    async waitForReady() {
+      if (args.includes('--headless')) throw new Error('stub browser')
+      return 'ready'
+    },
+  }))
+`
+
+const stubScratch = `
+import { fileURLToPath } from 'node:url'
+const file = (name) => fileURLToPath(new URL('../../' + name, import.meta.url))
+export const browserEnvironment = (env) => env
+export const withTestDirectory = (_root, run) =>
+  run({
+    scratch: file('.'),
+    profile: file('.'),
+    workdir: file('.'),
+    hostConfig: file('host.toml'),
+    daemonConfig: file('daemon.toml'),
+    inboxCounts: file('counts.json'),
+    devToolsPort: file('DevToolsActivePort'),
+    clearDevToolsPort: async () => {},
+  })
+`
+
+// Importing the script evaluates all of it first; only the entry point runs it midway.
+test('the browser script reaches the browser launch when run directly', async (t) => {
+  const parent = join(root, '.test-tmp')
+  await mkdir(parent, { recursive: true })
+  const fixture = await mkdtemp(join(parent, 'entry-point-'))
+  const script = join('ui', 'tests', 'web-terminal-browser.mjs')
+  const suffix = process.platform === 'win32' ? '.exe' : ''
+  const golden = join('contracts', 'golden', 'record.inbox-counts.v1', 'valid')
+  const directories = [
+    'ui',
+    join('ui', 'tests'),
+    'target',
+    join('target', 'debug'),
+    'contracts',
+    join('contracts', 'golden'),
+    dirname(golden),
+    golden,
+  ]
+  const files = {
+    [script]: await readFile(new URL('web-terminal-browser.mjs', import.meta.url)),
+    [join('ui', 'tests', 'web-terminal-harness.mjs')]: stubHarness,
+    [join('ui', 'tests', 'web-terminal-scratch.mjs')]: stubScratch,
+    [join('target', 'debug', `ads-ptyhost${suffix}`)]: '',
+    [join('target', 'debug', `ads-daemon${suffix}`)]: '',
+    [join(golden, '01-base.json')]: '{}',
+  }
+  t.after(async () => {
+    for (const name of [...Object.keys(files), 'host.toml', 'daemon.toml', 'counts.json']) {
+      await ignoreMissing(unlink(join(fixture, name)))
+    }
+    for (const name of [...directories].reverse()) await ignoreMissing(rmdir(join(fixture, name)))
+    await rmdir(fixture)
+  })
+  for (const name of directories) await mkdir(join(fixture, name))
+  for (const [name, content] of Object.entries(files)) {
+    await writeFile(join(fixture, name), content, { mode: 0o755 })
+  }
+
+  const env = {
+    ...process.env,
+    CARGO_TARGET_DIR: join(fixture, 'target'),
+    CHROMIUM_BIN: process.execPath,
+  }
+  delete env.BROWSER_LAUNCH_ATTEMPTS
+  const run = spawnSync(process.execPath, [join(fixture, script)], {
+    env,
+    encoding: 'utf8',
+    timeout: 30000,
+  })
+  assert.match(run.stderr, /Browser launch 2 of 3 failed: stub browser/)
+  assert.equal(run.status, 1)
+})
+
+test('the last failed browser launch reports its error output', async (t) => {
+  t.mock.method(console, 'warn', () => {})
+  const paths = {
+    scratch: join(root, '.test-tmp'),
+    profile: join(root, '.test-tmp', 'absent-profile'),
+    devToolsPort: join(root, '.test-tmp', 'absent-profile', 'DevToolsActivePort'),
+    clearDevToolsPort: async () => {},
+  }
+  let launches = 0
+  await assert.rejects(
+    withTestProcesses((start) => {
+      const failing = (_program, _args, options) => {
+        const script = `console.error('crash ${++launches}'); process.exitCode = 21`
+        return start(process.execPath, ['-e', script], options)
+      }
+      return startBrowser(failing, paths, { ...process.env, BROWSER_LAUNCH_ATTEMPTS: '2' })
+    }),
+    {
+      message:
+        'Test browser failed to open DevTools: process exited with code 21\n' +
+        'Last lines of stderr:\ncrash 2',
+    },
+  )
 })
 
 test('browser scratch removes known files and empty directories on success', async (t) => {

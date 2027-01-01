@@ -1,0 +1,15 @@
+# Concessão de tarefas da fila a um segundo computador do mesmo dono (ADR 0038).
+# Valores da máquina principal. Só decide; nenhum transporte usa isto ainda.
+
+# false recusa todo pedido e todo resultado de trabalhador, inclusive o de uma
+# concessão ainda no prazo. Não impede inscrever nem revogar um trabalhador.
+enabled = false
+
+# Duração de uma concessão, em segundos, contada da gravação dela na máquina
+# principal. De 60 a 14400. Vale para concessões novas: cada uma guarda o prazo
+# com que nasceu. Não há renovação.
+lease_seconds = 3600
+
+# Concessões vivas ao mesmo tempo por trabalhador, de 1 para cima. A inscrição
+# de um trabalhador pode fixar outro valor para ele.
+max_leases = 1

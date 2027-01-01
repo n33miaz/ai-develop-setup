@@ -9,7 +9,7 @@ ADR = ROOT / "docs" / "adr" / "0038-worker-role-for-a-second-machine.md"
 # Each function reads `running` as "a session on this machine"; a leased task breaks that.
 RUNNING_READERS = {
     "next_dispatchable_task": "crates/core/src/queue.rs",
-    "recover_running": "crates/daemon/src/api.rs",
+    "recover_running": "crates/daemon/src/api/recovery.rs",
 }
 
 

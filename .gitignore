@@ -33,6 +33,8 @@ dist/
 build/
 coverage/
 .vite/
+ui/.vitest/
+ui/*.tsbuildinfo
 crates/shell/gen/
 
 # Arquivos de trabalho dos testes de script (regravados a cada execução, nunca apagados pelo teste)
