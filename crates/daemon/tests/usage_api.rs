@@ -318,7 +318,7 @@ async fn served_at_startup(user_file: &str) -> Value {
     let path = scratch.path().join("config.toml");
     std::fs::write(&path, user_file).unwrap();
     let args = ["--config".to_owned(), path.to_str().unwrap().to_owned()];
-    let (_, _, tools, _, api_adapter) = load_config(args.into_iter()).unwrap();
+    let (_, _, tools, _, api_adapter, _) = load_config(args.into_iter()).unwrap();
     let calls =
         ApiCalls::over_network(api_adapter, OsVault, time::OffsetDateTime::now_utc()).unwrap();
     let f = fixture(Some(startup_usage(&tools, calls.map(Arc::new)))).await;

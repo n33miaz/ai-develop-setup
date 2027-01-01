@@ -404,6 +404,11 @@ impl<H: Harness> ToolConfig<H> {
         self.profiles.get(alias.as_str())
     }
 
+    /// The configured account profiles in alias order.
+    pub fn profiles(&self) -> impl Iterator<Item = &ProfileBinding> {
+        self.profiles.values()
+    }
+
     /// Checks both directions without consulting the filesystem.
     pub fn has_overlapping_profiles(&self, other: &ToolConfig<impl Harness>) -> bool {
         self.profiles.values().any(|profile| {

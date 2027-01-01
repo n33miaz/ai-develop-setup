@@ -28,6 +28,7 @@ fn a_dropped_lock_is_released_while_a_copy_of_its_handle_lives() {
 #[tokio::test]
 async fn a_refused_start_holds_the_runtime_lock_only_while_the_api_lives() {
     use crate::api::{ApiConfig, LocalApi};
+    use crate::organize_startup::OrganizeConfig;
     use crate::pty_client::{ClientConfig, PtyClient};
     use crate::startup::attach_controls;
     use crate::tool_launcher::ToolLauncher;
@@ -75,7 +76,10 @@ async fn a_refused_start_holds_the_runtime_lock_only_while_the_api_lives() {
                 *slot = take_runtime(&folder).ok();
             }
         })));
-        let api = attach_controls(api, &[], max_list_bytes, |paths| {
+        let off = OrganizeConfig::from_toml_str("")
+            .unwrap()
+            .with_profiles(Vec::new());
+        let api = attach_controls(api, &[], max_list_bytes, &off, |paths| {
             open_local_product_in(
                 &directory,
                 &fixture.storage,

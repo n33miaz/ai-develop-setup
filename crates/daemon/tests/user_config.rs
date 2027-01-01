@@ -144,8 +144,14 @@ fn assert_empty_configuration_files_removed(paths: &[PathBuf; 2]) {
 }
 
 fn assert_empty_configuration_defaults(user_path: &Path, host_path: &Path) {
-    let (default_api, default_host, default_tools, default_storage, default_adapter) =
-        load_config(std::iter::empty()).unwrap();
+    let (
+        default_api,
+        default_host,
+        default_tools,
+        default_storage,
+        default_adapter,
+        default_organize,
+    ) = load_config(std::iter::empty()).unwrap();
     let default_storage = default_storage.unwrap();
 
     let user = ["--config", user_path.to_str().unwrap()];
@@ -160,9 +166,10 @@ fn assert_empty_configuration_defaults(user_path: &Path, host_path: &Path) {
     ];
 
     for (flags, result) in cases {
-        let (api, host, tools, storage, adapter) = result.expect(flags);
+        let (api, host, tools, storage, adapter, organize) = result.expect(flags);
         assert_eq!(api, default_api, "{flags}");
         assert_eq!(adapter, default_adapter, "{flags}");
+        assert_eq!(organize.enabled(), default_organize.enabled(), "{flags}");
         assert_eq!(host, default_host, "{flags}");
         assert_eq!(tools, default_tools, "{flags}");
         assert_eq!(storage.expect(flags), default_storage, "{flags}");
@@ -175,7 +182,7 @@ fn user_file_is_split_between_api_and_tools() {
         "daemon-split",
         b"max_sessions = 3\n[workdirs]\ndefault = 'C:/w'\n[tools.codex]\nargs = ['x']\n[storage]\nbusy_timeout_ms = 42\n",
     );
-    let (api, _, tools, storage, _) = load("--config", &path).unwrap();
+    let (api, _, tools, storage, ..) = load("--config", &path).unwrap();
     assert_eq!(api.max_sessions, 3);
     assert_eq!(storage.unwrap().busy_timeout_ms(), 42);
     let tools: toml::Table = toml::from_str(&tools).unwrap();
@@ -396,7 +403,7 @@ mod temp;
 
 #[test]
 fn the_api_adapter_table_is_parsed_apart_and_stays_off_by_default() {
-    let (_, _, _, _, adapter) = load_config(std::iter::empty()).unwrap();
+    let (_, _, _, _, adapter, _) = load_config(std::iter::empty()).unwrap();
     assert!(!adapter.enabled());
     let (_scratch, path) = user_file(
         "daemon-api-adapter",
@@ -413,7 +420,7 @@ output_usd_per_mtok = 2.0
 price_version = 'prices-1'
 ",
     );
-    let (api, _, tools, _, adapter) = load("--config", &path).unwrap();
+    let (api, _, tools, _, adapter, _) = load("--config", &path).unwrap();
     assert_eq!(api.max_sessions, 3);
     assert_eq!(tools, "");
     assert!(adapter.enabled());
@@ -463,5 +470,43 @@ price_version = 'p'
             !error.contains("sentinel") && !error.contains("900001"),
             "{error}"
         );
+    }
+}
+
+#[test]
+fn the_organize_table_switches_file_organization_which_is_off_by_default() {
+    let (.., organize) = load_config(std::iter::empty()).unwrap();
+    assert!(!organize.enabled());
+    for (name, text, enabled) in [
+        ("daemon-organize-empty", "[organize]\n", false),
+        (
+            "daemon-organize-on",
+            "[organize]\nfile_organization_enabled = true\n",
+            true,
+        ),
+    ] {
+        let (_scratch, path) = user_file(name, text.as_bytes());
+        let (.., organize) = load("--config", &path).unwrap();
+        assert_eq!(organize.enabled(), enabled, "{name}");
+    }
+}
+
+#[test]
+fn an_invalid_organize_table_stops_startup_without_echoing_the_value() {
+    for (name, text) in [
+        ("daemon-organize-type", "organize = 'sentinel-value'\n"),
+        (
+            "daemon-organize-switch",
+            "[organize]\nfile_organization_enabled = 'sentinel-value'\n",
+        ),
+        (
+            "daemon-organize-unknown",
+            "[organize]\nsentinel-value = true\n",
+        ),
+    ] {
+        let (_scratch, path) = user_file(name, text.as_bytes());
+        let error = load("--config", &path).expect_err(name);
+        assert!(error.contains("organize"), "{name}: {error}");
+        assert!(!error.contains("sentinel"), "{name}: {error}");
     }
 }

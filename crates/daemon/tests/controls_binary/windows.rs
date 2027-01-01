@@ -14,6 +14,8 @@ use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// `METHOD_NOT_FOUND` of the local API.
+const METHOD_NOT_FOUND: i64 = -32601;
 /// `QUEUE_NOT_CONFIGURED` of the local API.
 const QUEUE_NOT_CONFIGURED: i64 = -32015;
 
@@ -93,6 +95,8 @@ impl Vault for FileVault {
 struct Installation {
     scratch: crate::temp::Scratch,
     run: String,
+    /// The `[organize]` table; without it the shipped default applies.
+    organize: Option<Value>,
 }
 
 impl Installation {
@@ -113,7 +117,7 @@ impl Installation {
             ),
             ("profile", &[]),
             ("control", &["daemon.lock"]),
-            ("workspace", &[STUB_RELEASE]),
+            ("workspace", &[STUB_RELEASE, "photo.jpg"]),
             (
                 "audit",
                 &[
@@ -124,7 +128,11 @@ impl Installation {
                 ],
             ),
         ]);
-        let installation = Self { scratch, run };
+        let installation = Self {
+            scratch,
+            run,
+            organize: None,
+        };
         for directory in ["profile", "control", "workspace"] {
             std::fs::create_dir_all(installation.path(directory)).unwrap();
         }
@@ -169,12 +177,15 @@ impl Installation {
     fn daemon_command(&self, flags: &[&str], tools: Value) -> Command {
         let config = self.path("daemon.toml");
         // The stub tool reads a whole line, so the task text needs the Enter after it.
-        let settings = json!({
+        let mut settings = json!({
             "queue_text_submit": true,
             "storage": {"audit_database_path": self.path("audit/audit.db")},
             "workdirs": {"workspace": self.path("workspace")},
             "tools": tools,
         });
+        if let Some(organize) = &self.organize {
+            settings["organize"] = organize.clone();
+        }
         std::fs::write(&config, toml::to_string(&settings).unwrap()).unwrap();
 
         let mut command = Command::new(std::env::current_exe().unwrap());
@@ -271,6 +282,9 @@ pub(crate) async fn daemon_serves_queue_and_approvals() {
         let created = exchange(&mut ws, "queue.create", queue.clone()).await;
         let read = exchange(&mut ws, "queue.get", queue).await;
         let listed = exchange(&mut ws, "approval.list", json!({})).await;
+        let root = json!({"root": installation.path("workspace")});
+        let organized = exchange(&mut ws, "organize.plan", root).await;
+        assert_eq!(organized["error"]["code"], METHOD_NOT_FOUND, "{organized}");
         let mut policy: toml::Table = toml::from_str(DEFAULT_POLICY).unwrap();
         policy.remove("task_list_limit");
 
@@ -292,6 +306,34 @@ pub(crate) async fn daemon_serves_queue_and_approvals() {
     .expect("queue and approval commands did not finish");
     assert!(installation.path("audit/audit.db").is_file());
     println!("daemon_serves_queue_and_approvals passed");
+}
+
+#[tokio::main(flavor = "current_thread")]
+pub(crate) async fn an_enabled_daemon_plans_the_organization_of_a_work_folder() {
+    let mut installation = Installation::new();
+    installation.organize = Some(json!({"file_organization_enabled": true}));
+    let workspace = installation.path("workspace");
+    std::fs::write(workspace.join("photo.jpg"), b"jpeg").unwrap();
+    let (_host, _daemon, launch_url) = installation.start(json!({}));
+    tokio::time::timeout(TIMEOUT, async {
+        let mut ws = authenticate(&launch_url).await;
+        let planned = exchange(&mut ws, "organize.plan", json!({"root": workspace})).await;
+        let plan = &planned["result"];
+        assert_eq!(plan["dry_run"], true, "{planned}");
+        assert_eq!(plan["moves"][0]["source"], "photo.jpg", "{planned}");
+        assert_eq!(plan["moves"][0]["consent"], false, "{planned}");
+
+        let outside = json!({"root": installation.path("control")});
+        let refused = exchange(&mut ws, "organize.plan", outside).await;
+        assert_eq!(
+            refused["error"]["data"]["reason"], "root_not_admitted",
+            "{refused}"
+        );
+    })
+    .await
+    .expect("the organize commands did not finish");
+    assert_eq!(entries(&workspace), ["photo.jpg"]);
+    println!("an_enabled_daemon_plans_the_organization_of_a_work_folder passed");
 }
 
 fn entries(folder: &Path) -> Vec<String> {

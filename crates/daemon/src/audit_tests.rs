@@ -23,6 +23,8 @@ mod file_execution;
 mod local_product;
 #[path = "audit_tests/locks.rs"]
 mod locks;
+#[path = "audit_tests/organize.rs"]
+mod organize;
 #[path = "audit_tests/product_state.rs"]
 mod product_state;
 #[path = "audit_tests/walk_mutation.rs"]
