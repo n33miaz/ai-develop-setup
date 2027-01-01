@@ -133,3 +133,15 @@ fn undo_keeps_a_table_header_whose_comment_mentions_the_key() {
         Ok(Some(kept.to_owned()))
     );
 }
+
+#[test]
+fn undo_never_starts_on_the_end_of_an_earlier_value() {
+    let kept =
+        "[tui]\nnotifications = [\n  \"x\",\n] # shown above the status_line\n# keep this note\n";
+    let document =
+        format!("{kept}status_line = [\n  \"context-used\",\n  \"context-window-size\",\n]\n");
+    assert_eq!(
+        remove_key(&document, PATH, ITEMS),
+        Ok(Some(kept.to_owned()))
+    );
+}
