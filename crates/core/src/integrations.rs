@@ -32,8 +32,16 @@ pub struct Integration {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "RawRegistry")]
 pub struct Registry {
+    case_sensitive_paths: bool,
+    integration: Vec<Integration>,
+}
+
+/// The catalog as written, before validation.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRegistry {
     /// How folders are compared with the restricted ones. Off refuses more.
     #[serde(default)]
     case_sensitive_paths: bool,
@@ -42,7 +50,31 @@ pub struct Registry {
 
 impl Registry {
     pub fn parse(text: &str) -> Result<Self, String> {
-        let registry: Self = toml::from_str(text).map_err(|e| e.to_string())?;
+        let raw: RawRegistry = toml::from_str(text).map_err(|e| e.to_string())?;
+        Self::try_from(raw)
+    }
+
+    pub fn default_registry() -> Self {
+        Self::parse(DEFAULT_REGISTRY).expect("embedded integrations registry is valid")
+    }
+
+    pub fn all(&self) -> &[Integration] {
+        &self.integration
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Integration> {
+        self.integration.iter().find(|i| i.id == id)
+    }
+}
+
+impl TryFrom<RawRegistry> for Registry {
+    type Error = String;
+
+    fn try_from(raw: RawRegistry) -> Result<Self, String> {
+        let registry = Self {
+            case_sensitive_paths: raw.case_sensitive_paths,
+            integration: raw.integration,
+        };
         let mut seen = std::collections::HashSet::new();
         for item in &registry.integration {
             if item.id.is_empty() || !seen.insert(item.id.as_str()) {
@@ -79,18 +111,6 @@ impl Registry {
         }
         Ok(registry)
     }
-
-    pub fn default_registry() -> Self {
-        Self::parse(DEFAULT_REGISTRY).expect("embedded integrations registry is valid")
-    }
-
-    pub fn all(&self) -> &[Integration] {
-        &self.integration
-    }
-
-    pub fn get(&self, id: &str) -> Option<&Integration> {
-        self.integration.iter().find(|i| i.id == id)
-    }
 }
 
 /// `MAJOR.MINOR.PATCH` with an optional `-prerelease`; ranges, tags and `latest` would let
@@ -105,8 +125,11 @@ fn is_exact_version(text: &str) -> bool {
             && part.bytes().all(|b| b.is_ascii_digit())
             && (part == "0" || !part.starts_with('0'))
     };
+    // SemVer: an all-digit prerelease identifier is a number, so no leading zero.
     let is_label = |part: &str| {
-        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && (!part.bytes().all(|b| b.is_ascii_digit()) || is_number(part))
     };
     numbers.split('.').count() == 3
         && numbers.split('.').all(is_number)
@@ -188,7 +211,7 @@ pub enum Decision {
     },
     /// Allowed; the user accepted these `disclosures`. The caller sets `env` on every
     /// process of the tool while it stays enabled, and writes it to no file. It keeps
-    /// `version`, the only one approved, for [`approval_is_current`].
+    /// `version`, the only one approved, and `disclosures` for [`approval_is_current`].
     Enable {
         version: String,
         disclosures: Vec<String>,
@@ -273,14 +296,7 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
     if !blockers.is_empty() {
         return Decision::Blocked(blockers);
     }
-    let mut disclosures = Vec::new();
-    if item.remote_data != NO_REMOTE_DATA {
-        disclosures.push(item.remote_data.clone());
-    }
-    disclosures.push(item.telemetry.clone());
-    if !item.maintenance_notice.is_empty() {
-        disclosures.push(item.maintenance_notice.clone());
-    }
+    let disclosures = disclosures_of(item);
     if req.acknowledged != disclosures {
         return Decision::NeedsAcknowledgement { disclosures };
     }
@@ -291,15 +307,34 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
     }
 }
 
-/// Whether an integration enabled at `approved_version` may keep running.
+/// What the user must accept before `item` is enabled.
+fn disclosures_of(item: &Integration) -> Vec<String> {
+    let mut disclosures = Vec::new();
+    if item.remote_data != NO_REMOTE_DATA {
+        disclosures.push(item.remote_data.clone());
+    }
+    disclosures.push(item.telemetry.clone());
+    if !item.maintenance_notice.is_empty() {
+        disclosures.push(item.maintenance_notice.clone());
+    }
+    disclosures
+}
+
+/// Whether an integration enabled at `approved_version`, with `acknowledged` accepted, may
+/// keep running.
 ///
-/// `false` once the catalog pins another version, none, or drops the entry: the caller stops
-/// using the tool until [`decide`] allows the new version.
-pub fn approval_is_current(registry: &Registry, id: &str, approved_version: &str) -> bool {
+/// `false` once the catalog pins another version or none, changes a disclosure, or drops the
+/// entry: the caller stops using the tool until [`decide`] allows it again.
+pub fn approval_is_current(
+    registry: &Registry,
+    id: &str,
+    approved_version: &str,
+    acknowledged: &[String],
+) -> bool {
     !approved_version.is_empty()
-        && registry
-            .get(id)
-            .is_some_and(|item| item.pinned_version == approved_version)
+        && registry.get(id).is_some_and(|item| {
+            item.pinned_version == approved_version && disclosures_of(item) == acknowledged
+        })
 }
 
 const STATUS_LINE_KEY: &[&str] = &["statusLine"];

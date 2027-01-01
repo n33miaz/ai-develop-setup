@@ -475,7 +475,7 @@ Limites: a comparação é textual e não resolve links, junções, montagens ne
 
 Sem outros bloqueios, o plano responde `NeedsAcknowledgement` com as declarações e só passa a `Enable` quando o pedido devolve em `acknowledged` exatamente esses textos; se o catálogo mudar, o aceite antigo deixa de valer. A linha de status segue a mesma regra e nenhum documento é devolvido antes do aceite. Quando a ferramenta tem uma variável que desliga a telemetria (`telemetry_off_env`), a decisão `Enable` a devolve em `env`: quem chama a define em cada processo da ferramenta enquanto a integração está ligada, sem gravá-la em arquivo, e desligar não deixa nada para desfazer. O núcleo não define variáveis nem inicia processos.
 
-`pinned_version` é uma versão exata (`1.2.3` ou `1.2.3-beta.1`); faixa, tag ou `latest` é recusada na leitura do catálogo. `Enable` devolve em `version` a versão aprovada, que quem chama guarda. `approval_is_current` diz se essa aprovação ainda vale: quando o catálogo fixa outra versão, retira a fixação ou remove a entrada, ela deixa de valer e a ferramenta só volta a ser usada depois de nova decisão, com varredura e conferência manual da versão nova.
+`pinned_version` é uma versão exata (`1.2.3` ou `1.2.3-beta.1`); faixa, tag ou `latest` é recusada na leitura do catálogo. `Enable` devolve em `version` a versão aprovada, que quem chama guarda junto das declarações aceitas. `approval_is_current` diz se essa aprovação ainda vale: quando o catálogo fixa outra versão, retira a fixação, muda uma declaração ou remove a entrada, ela deixa de valer e a ferramenta só volta a ser usada depois de nova decisão (versão nova exige varredura e conferência manual dela; declaração nova exige novo aceite).
 
 ## Uma chave em arquivo de configuração
 
