@@ -17,7 +17,8 @@ fn request(id: &str) -> EnableRequest<'_> {
         id,
         wants_enabled: true,
         tool_is_claude: true,
-        restricted_profile: false,
+        work_folders: &["C:/work/repo"],
+        restricted_folders: &[],
         scan: ScanOutcome::Safe {
             integration: id.into(),
             version: "1.0.0".into(),
