@@ -4,6 +4,7 @@ import {
   screenToWorld,
   panViewport,
   zoomViewportAt,
+  wheelZoomFactor,
   fitViewportToPoints,
   hitTestNode,
   type GraphViewport,
@@ -365,5 +366,26 @@ describe('hitTestNode', () => {
 
     expect(points[0]?.x).toBe(10)
     expect(radii[0]).toBe(8)
+  })
+})
+
+describe('wheelZoomFactor', () => {
+  const factor = (deltaY: number, deltaMode = 0, ctrlKey = false) =>
+    wheelZoomFactor({ deltaY, deltaMode, ctrlKey }, 0.01)
+
+  it('zooms in when scrolling up and undoes it when scrolling back down', () => {
+    expect(factor(-50)).toBeCloseTo(Math.exp(0.5))
+    expect(factor(-50) * factor(50)).toBeCloseTo(1)
+    expect(factor(0)).toBe(1)
+  })
+
+  it('reads line deltas and pinches as larger than their pixel value', () => {
+    expect(factor(-3, 1)).toBeCloseTo(Math.exp(0.75))
+    expect(factor(-5, 0, true)).toBeCloseTo(Math.exp(0.5))
+  })
+
+  it('never zooms more than one notch per event', () => {
+    expect(factor(-5000)).toBeCloseTo(Math.E)
+    expect(factor(1, 2)).toBeCloseTo(1 / Math.E)
   })
 })

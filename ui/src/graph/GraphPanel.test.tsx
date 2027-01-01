@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { createTranslator, I18nContext } from '../i18n'
 import schema from '../../../contracts/schemas/record.graph.v1.schema.json'
@@ -120,6 +120,117 @@ describe('GraphPanel', () => {
 
     fireEvent.pointerLeave(canvas)
     expect(alphas).toEqual([1, 1, 1])
+  })
+
+  describe('zoom and pan', () => {
+    async function settled(count = 40, width = 400) {
+      const frames = stubFrames()
+      const context = stubCanvas()
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(width)
+      // jsdom has no pointer capture.
+      HTMLElement.prototype.setPointerCapture = vi.fn()
+      setup()
+      const nodes = Array.from({ length: count }, (_, id) => ({ id: String(id), kind: 'task' }))
+      choose(JSON.stringify({ ...example, nodes, edges: [] }))
+      const canvas = await screen.findByRole('img')
+      // The canvas can be on the page before its effect listens and asks for the first frame.
+      await waitFor(() => {
+        expect(frames.queue.size).toBe(1)
+      })
+      frames.run(5000)
+      const drawn = () =>
+        context.arc.mock.calls
+          .slice(-count)
+          .map((call) => ({ x: Number(call[0]), y: Number(call[1]) }))
+      return { frames, context, canvas, drawn }
+    }
+
+    afterEach(() => {
+      Reflect.deleteProperty(HTMLElement.prototype, 'setPointerCapture')
+    })
+
+    it('zooms at the pointer and returns to the whole graph when zoomed back out', async () => {
+      const { frames, canvas, drawn } = await settled()
+      const before = drawn()
+      const [anchor, other] = before
+      if (!anchor || !other) throw new Error('nothing was drawn')
+      const at = { clientX: anchor.x, clientY: anchor.y }
+
+      // fireEvent returns false when the page was kept from scrolling.
+      expect(fireEvent.wheel(canvas, { ...at, deltaY: -50 })).toBe(false)
+      frames.run(1)
+      const [sameAnchor, moved] = drawn()
+      expect(sameAnchor?.x).toBeCloseTo(anchor.x)
+      expect(sameAnchor?.y).toBeCloseTo(anchor.y)
+      expect((moved?.x ?? 0) - anchor.x).toBeCloseTo((other.x - anchor.x) * Math.exp(0.1))
+
+      expect(fireEvent.wheel(canvas, { clientX: 0, clientY: 0, deltaY: 100 })).toBe(false)
+      frames.run(1)
+      expect(drawn()).toEqual(before)
+    })
+
+    it('lets the page scroll when the whole graph is already in view', async () => {
+      const { frames, canvas } = await settled()
+
+      expect(fireEvent.wheel(canvas, { deltaY: 100 })).toBe(true)
+      expect(frames.queue.size).toBe(0)
+      expect(fireEvent.wheel(canvas, { deltaY: 100, ctrlKey: true })).toBe(false)
+      expect(frames.queue.size).toBe(0)
+    })
+
+    it('lets the page scroll when a tiny graph is already at the largest scale', async () => {
+      const { frames, canvas } = await settled(2)
+
+      expect(fireEvent.wheel(canvas, { deltaY: -100 })).toBe(true)
+      expect(frames.queue.size).toBe(0)
+    })
+
+    it('pans with a drag, once per frame, until the button is released', async () => {
+      const { frames, context, canvas, drawn } = await settled()
+      const before = drawn()
+
+      fireEvent.pointerDown(canvas, { button: 0, clientX: 10, clientY: 10 })
+      context.arc.mockClear()
+      fireEvent.pointerMove(canvas, { clientX: 20, clientY: 15 })
+      fireEvent.pointerMove(canvas, { clientX: 40, clientY: 5 })
+      expect(frames.queue.size).toBe(1)
+      frames.run(1)
+      expect(context.arc).toHaveBeenCalledTimes(before.length)
+      drawn().forEach(({ x, y }, index) => {
+        expect(x).toBeCloseTo((before[index]?.x ?? 0) + 30)
+        expect(y).toBeCloseTo((before[index]?.y ?? 0) - 5)
+      })
+
+      fireEvent.pointerUp(canvas)
+      fireEvent.pointerMove(canvas, { clientX: 90, clientY: 90 })
+      expect(frames.queue.size).toBe(0)
+    })
+
+    it('returns to the whole graph after a pan at the smallest scale', async () => {
+      // So narrow that the whole graph is already drawn at the smallest scale.
+      const { frames, canvas, drawn } = await settled(40, 41)
+      const before = drawn()
+      fireEvent.pointerDown(canvas, { button: 0, clientX: 10, clientY: 10 })
+      fireEvent.pointerMove(canvas, { clientX: 15, clientY: 10 })
+      fireEvent.pointerUp(canvas)
+      frames.run(1)
+      expect(drawn()).not.toEqual(before)
+
+      fireEvent.wheel(canvas, { deltaY: 100 })
+      frames.run(1)
+      expect(drawn()).toEqual(before)
+    })
+
+    it.each([
+      ['another button', { button: 2 }],
+      ['a touch', { button: 0, pointerType: 'touch' }],
+    ])('does not pan with %s', async (_, init) => {
+      const { frames, canvas } = await settled()
+
+      fireEvent.pointerDown(canvas, { ...init, clientX: 10, clientY: 10 })
+      fireEvent.pointerMove(canvas, { clientX: 40, clientY: 40 })
+      expect(frames.queue.size).toBe(0)
+    })
   })
 
   it.each([
