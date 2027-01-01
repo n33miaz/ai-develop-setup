@@ -11,6 +11,7 @@ import type { CoreClient } from './api'
 import { App } from './App'
 import { inboxRefreshInterval } from './components/InboxCounts/useInboxCounts'
 import { createTranslator, I18nContext, resolveLocale } from './i18n'
+import { installOffer } from './pwa/install'
 import { update } from './pwa/updates'
 import { SampleGate } from './sample/SampleGate'
 import './styles/theme.css'
@@ -107,5 +108,6 @@ function render(root: HTMLElement) {
   }
 }
 
+installOffer.listen(window)
 void update.load()
 render(root)

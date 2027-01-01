@@ -185,6 +185,7 @@ export const ptBR = {
   'skip.toTerminal': 'Pular para o terminal',
   'notice.sample':
     'Dados de exemplo. Para abrir terminais reais, inicie o host e o daemon. {openLink} Veja crates/daemon/README.md.',
+  'pwa.install': 'Instalar aplicativo',
   'pwa.update': 'Uma atualização está disponível. Recarregue para aplicá-la.',
   'piece.failed':
     'Uma parte da tela não carregou. Confira a rede e tente de novo; se o arquivo mudou de versão, a página recarrega.',
@@ -466,6 +467,7 @@ export const en: Record<MessageKey, string> = {
   'notice.sample':
     'Sample data only. To open real terminals, start the host and daemon. {openLink} See crates/daemon/README.md.',
   'nav.menu': 'Menu',
+  'pwa.install': 'Install app',
   'pwa.update': 'An update is available. Reload to apply it.',
   'piece.failed':
     'Part of the screen did not load. Check the network and try again; if the file changed version, the page reloads.',

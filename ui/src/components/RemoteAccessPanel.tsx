@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { useT } from '../i18n'
+import { InstallButton } from '../pwa/InstallButton'
 import { PairingPanel } from './PairingPanel'
 import { PanelFrame } from './Panel'
 
@@ -24,6 +25,7 @@ export function RemoteAccessPanel() {
   return (
     <PanelFrame heading={t('pairing.heading')}>
       <PairingPanel state={{ kind: 'unavailable' }} online={online} />
+      <InstallButton />
     </PanelFrame>
   )
 }
