@@ -360,6 +360,24 @@ for (const [value, attempts] of [
   })
 }
 
+test('a launch retry continues when the port file vanishes before removal', async (t) => {
+  let vanished = 0
+  const mock = t.mock.method(fs, 'unlink', async (path) => {
+    // Another process removes the file between the lookup and this removal.
+    if (path.endsWith('DevToolsActivePort') && !vanished++) await unlinkFile(path)
+    return unlinkFile(path)
+  })
+  syncBuiltinESMExports()
+  t.after(() => {
+    mock.mock.restore()
+    syncBuiltinESMExports()
+  })
+  const { result, launches } = await launchFlakyBrowser(t, 1, {})
+  assert.equal(await result, 'ws://127.0.0.1/devtools/page/test')
+  assert.equal(launches(), 2)
+  assert.equal(vanished, 1)
+})
+
 for (const replacement of ['directory', 'link']) {
   test(`a launch retry keeps the port of a profile replaced by a ${replacement}`, async (t) => {
     const fixture = await createScratchFixture()

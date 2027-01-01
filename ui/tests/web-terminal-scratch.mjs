@@ -170,8 +170,11 @@ async function lockBrowserProfile(lock) {
 async function removeDevToolsPort(profile, devToolsPort, identity) {
   checkDirectory(await entry(profile), identity)
   const port = await entry(devToolsPort)
-  if (port?.isFile()) await unlink(devToolsPort)
-  else if (port) throw new Error(`Not a file: ${devToolsPort}. Move it aside and run again.`)
+  if (port?.isFile()) {
+    await unlink(devToolsPort).catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+    })
+  } else if (port) throw new Error(`Not a file: ${devToolsPort}. Move it aside and run again.`)
 }
 
 async function prepareBrowserProfile(profile, devToolsPort) {
