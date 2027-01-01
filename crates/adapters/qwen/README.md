@@ -1,6 +1,10 @@
 # ads-adapter-qwen
 
-Adapta a ferramenta de linha de comando Qwen Code. Por enquanto só a linha de status: o pacote não abre sessões dessa ferramenta.
+Adapta a ferramenta de linha de comando Qwen Code: parâmetros de abertura de sessão e linha de status. O daemon ainda não usa o pacote.
+
+## Sessões
+
+`open_params` monta os parâmetros a partir de `[tools.qwen]` em [defaults/harnesses.toml](../../../defaults/harnesses.toml) e recusa `-p`, `--prompt` e `--acp` (`Disabled`): só o modo interativo. `open_with_role` aplica o papel, e `open_params` passa por ela: `audit` abre em modo `plan` só com ferramentas de leitura, sem servidor MCP e sem saída em arquivo, e aceita só os argumentos da lista `AUDIT_OPTIONS`. Os outros papéis são recusados (`RoleHookMissing`), porque nada aqui impõe as regras deles, e `can_publish=true` também. O que fica de fora está na [tabela de limites por papel](../../../docs/tools.md#limites-por-papel-e-lacunas).
 
 ## Linha de status
 

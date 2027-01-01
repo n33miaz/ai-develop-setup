@@ -408,6 +408,8 @@ const SHIPPED_DENY: &[&str] = &[
     "GH_*",
     "GITHUB_*",
     "COPILOT_*",
+    "QWEN_*",
+    "DASHSCOPE_*",
     "MISTRAL_*",
     "COHERE_*",
     "GROQ_*",
