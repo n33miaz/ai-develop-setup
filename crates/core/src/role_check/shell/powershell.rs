@@ -2,13 +2,17 @@
 
 use super::Lexer;
 
-/// PowerShell treats typographic quotes as the ASCII ones.
-pub(super) fn ascii_quote(c: char) -> char {
-    match c {
-        '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}' => '\'',
-        '\u{201c}' | '\u{201d}' | '\u{201e}' => '"',
-        _ => c,
-    }
+/// PowerShell takes typographic quotes as delimiters too, and any of them closes any other.
+fn is_single_quote(c: char) -> bool {
+    matches!(c, '\'' | '\u{2018}' | '\u{2019}' | '\u{201a}' | '\u{201b}')
+}
+
+fn is_double_quote(c: char) -> bool {
+    matches!(c, '"' | '\u{201c}' | '\u{201d}' | '\u{201e}')
+}
+
+fn is_quote(c: char) -> bool {
+    is_single_quote(c) || is_double_quote(c)
 }
 
 /// PowerShell assignment operators; a command may follow one.
@@ -17,8 +21,8 @@ const ASSIGN: &[&str] = &["=", "+=", "-=", "*=", "/=", "%=", "??="];
 /// PowerShell keywords that take an expression or a command on the same line.
 const TAKES_VALUE: &[&str] = &["return", "throw", "exit", "break", "continue"];
 
-/// Characters that start or end something in PowerShell code.
-const POWERSHELL_SYNTAX: &str = "'\"`$@(){};&<#";
+/// Characters that start or end something in PowerShell code, besides quotes.
+const POWERSHELL_SYNTAX: &str = "`$@(){};&<#";
 
 /// Text after the `$` of a PowerShell variable, with its members and indexes.
 fn is_variable(name: &str) -> bool {
@@ -83,8 +87,13 @@ impl Lexer {
             && is_assignment_chain(word)
     }
 
-    /// PowerShell ends a token that starts with a quote at its closing quote.
-    fn end_quoted_token(&mut self, starts: bool) {
+    /// Takes the string at the cursor with `read`. PowerShell ends a token that starts with a
+    /// quote at its closing quote.
+    fn string_token(&mut self, read: fn(&mut Self)) {
+        let starts = self.word.is_none();
+        let first = starts && self.words.is_empty();
+        self.text |= first && !(self.cmd || self.called || self.after_group || self.skip_word);
+        read(self);
         if starts {
             self.end_word();
         }
@@ -99,9 +108,9 @@ impl Lexer {
             return;
         }
         let rest = &self.src[from..];
-        let stop = rest
-            .iter()
-            .position(|&c| self.is_newline(c) || "'\"`$@()<".contains(c) || (comment && c == '#'));
+        let stop = rest.iter().position(|&c| {
+            self.is_newline(c) || is_quote(c) || "`$@()<".contains(c) || (comment && c == '#')
+        });
         match stop {
             Some(i) if !self.is_newline(rest[i]) => self.out.incomplete = true,
             _ => self.plain_until[known] = from + stop.unwrap_or(rest.len()),
@@ -110,7 +119,7 @@ impl Lexer {
 
     /// The lone `.` at the cursor is a PowerShell token of its own.
     fn dot_token(&self) -> bool {
-        let quote = matches!(self.peek(1), Some('\'' | '"'));
+        let quote = self.peek(1).is_some_and(is_quote);
         let ends = quote
             || self
                 .peek(1)
@@ -197,32 +206,44 @@ impl Lexer {
                 c if c.is_whitespace() => self.blank(),
                 ')' if self.stop_at_close && self.level == 0 => {
                     self.end_command();
+                    self.skipped(self.blocks.is_empty());
                     self.closed = true;
                     return;
                 }
                 '(' => {
+                    let called = self.called && self.words.is_empty() && self.word.is_none();
                     self.end_command();
+                    self.called = called;
                     self.level += 1;
                     self.pos += 1;
                 }
                 ')' => {
                     self.end_command();
                     self.after_group = true;
-                    self.skipped(self.level > 0);
+                    self.skipped(self.level > 0 && self.blocks.last() != Some(&self.level));
                     self.level = self.level.saturating_sub(1);
                     self.pos += 1;
                 }
-                '{' | '}' => {
+                '{' => {
                     self.end_command();
-                    self.after_group = c == '}';
+                    self.blocks.push(self.level);
+                    self.pos += 1;
+                }
+                '}' => {
+                    self.end_command();
+                    self.after_group = true;
+                    let opened = self.blocks.pop();
+                    self.skipped(opened == Some(self.level));
                     self.pos += 1;
                 }
                 ';' | '&' | '|' => {
                     self.end_command();
                     self.invoked = c == '&';
+                    // After `&&` and `||` only cmd runs a string, and it is read here too.
+                    self.called = c != ';';
                     self.pos += 1;
                 }
-                '#' if self.token_start() => {
+                '#' if !self.cmd && self.token_start() => {
                     self.end_word();
                     self.skip_line();
                 }
@@ -231,16 +252,8 @@ impl Lexer {
                     self.push('#');
                     self.pos += 1;
                 }
-                '\'' => {
-                    let starts = self.word.is_none();
-                    self.single_quoted();
-                    self.end_quoted_token(starts);
-                }
-                '"' => {
-                    let starts = self.word.is_none();
-                    self.double_quoted_powershell();
-                    self.end_quoted_token(starts);
-                }
+                c if is_single_quote(c) => self.string_token(Self::single_quoted),
+                c if is_double_quote(c) => self.string_token(Self::double_quoted_powershell),
                 '`' => self.backtick_escape(),
                 '$' => self.dollar_powershell(),
                 '<' if self.peek(1) == Some('#') => {
@@ -256,9 +269,7 @@ impl Lexer {
                 '<' | '>' if self.redirects() => self.redirection_powershell(),
                 '@' if self.here_string_opens() => {
                     if self.token_start() {
-                        let starts = self.word.is_none();
-                        self.here_string();
-                        self.end_quoted_token(starts);
+                        self.string_token(Self::here_string);
                     } else {
                         self.out.incomplete = true;
                         self.push(c);
@@ -269,6 +280,7 @@ impl Lexer {
                     if self.command_position() {
                         self.end_command();
                         self.invoked = true;
+                        self.called = true;
                     } else {
                         self.push('.');
                         self.end_word();
@@ -282,22 +294,32 @@ impl Lexer {
             }
         }
         self.end_command();
-        self.skipped(self.level == 0);
+        self.skipped(self.level == 0 && self.blocks.is_empty());
     }
 
     /// The `'...'` at the cursor, where `''` is a quote.
     fn single_quoted(&mut self) {
         self.pos += 1;
-        self.quoted = true;
-        loop {
-            let text = self.until_quote('\'');
-            self.push_text(&text);
-            if self.peek(0) != Some('\'') {
-                break;
+        self.expanded();
+        while let Some(c) = self.peek(0) {
+            self.pos += 1;
+            if !is_single_quote(c) {
+                self.push(c);
+            } else if !self.doubled(is_single_quote) {
+                return;
             }
-            self.push('\'');
+        }
+        self.skipped(false);
+    }
+
+    /// After a quote, takes the one at the cursor as text when it doubles the first.
+    fn doubled(&mut self, is_quote: fn(char) -> bool) -> bool {
+        let second = self.peek(0).filter(|&c| is_quote(c));
+        if let Some(c) = second {
+            self.push(c);
             self.pos += 1;
         }
+        second.is_some()
     }
 
     /// The backtick at the cursor and what it escapes, outside quotes.
@@ -309,19 +331,39 @@ impl Lexer {
             }
             // Between tokens an escaped blank is still a blank.
             Some(next) if self.word.is_none() && next.is_whitespace() => self.pos += 1,
-            Some('u') if self.peek(1) == Some('{') => {
-                self.pos += 2;
-                let ch = self.unicode_escape();
-                self.quoted = true;
-                self.push(ch);
+            _ => {
+                if let Some(c) = self.escaped() {
+                    self.quoted = true;
+                    self.push(c);
+                }
             }
-            Some(next) => {
-                self.quoted = true;
-                self.push(if next == 'n' { '\n' } else { next });
-                self.pos += 1;
-            }
-            None => {}
         }
+    }
+
+    /// What a backtick before the cursor stands for with the text at the cursor, which is taken.
+    fn escaped(&mut self) -> Option<char> {
+        let next = self.peek(0)?;
+        self.pos += 1;
+        Some(match next {
+            '0' => '\0',
+            'a' => '\u{7}',
+            'b' => '\u{8}',
+            'e' => {
+                // Windows PowerShell reads the letter; only a terminal sequence is surely no name.
+                self.skipped(matches!(self.peek(0), Some('[' | ']')));
+                '\u{1b}'
+            }
+            'f' => '\u{c}',
+            'n' => '\n',
+            'r' => '\r',
+            't' => '\t',
+            'v' => '\u{b}',
+            'u' if self.peek(0) == Some('{') => {
+                self.pos += 1;
+                self.unicode_escape()
+            }
+            _ => next,
+        })
     }
 
     /// PowerShell `` `u{hex} ``, with the cursor after `u{`.
@@ -349,20 +391,14 @@ impl Lexer {
         while let Some(c) = self.peek(0) {
             self.pos += 1;
             match c {
-                '"' if self.peek(0) == Some('"') => {
-                    self.push('"');
-                    self.pos += 1;
-                }
-                '"' => return,
-                '`' if self.peek(0) == Some('u') && self.peek(1) == Some('{') => {
-                    self.pos += 2;
-                    let decoded = self.unicode_escape();
-                    self.push(decoded);
+                c if is_double_quote(c) => {
+                    if !self.doubled(is_double_quote) {
+                        return;
+                    }
                 }
                 '`' => {
-                    if let Some(next) = self.peek(0) {
-                        self.push(if next == 'n' { '\n' } else { next });
-                        self.pos += 1;
+                    if let Some(c) = self.escaped() {
+                        self.push(c);
                     }
                 }
                 '$' if matches!(self.peek(0), Some('(' | '{')) => {
@@ -420,6 +456,7 @@ impl Lexer {
         self.word = None;
         self.end_word();
         self.invoked = true;
+        self.called = true;
         self.pos += 1;
         // PowerShell only joins `&` to a stream number; any other one invokes what follows.
         let stream = self.peek(1).is_some_and(|c| c.is_ascii_digit());
@@ -454,7 +491,7 @@ impl Lexer {
             if self.is_newline(c) || (operator && !quoted) {
                 break;
             }
-            quoted ^= c == '"';
+            quoted ^= is_double_quote(c);
             self.pos += 1;
             if c.is_whitespace() {
                 if !raw.is_empty() {
@@ -469,13 +506,13 @@ impl Lexer {
             self.words.push(raw);
             self.plain.push(false);
         }
-        let code = |c: &char| POWERSHELL_SYNTAX.contains(*c);
+        let code = |c: &char| is_quote(*c) || POWERSHELL_SYNTAX.contains(*c);
         self.out.incomplete |= !command && self.src[start..self.pos].iter().any(code);
     }
 
     /// A here-string opens with `@'` or `@"` that ends its line.
     fn here_string_opens(&self) -> bool {
-        if !matches!(self.peek(1), Some('\'' | '"')) {
+        if !self.peek(1).is_some_and(is_quote) {
             return false;
         }
         let mut ahead = 2;
@@ -488,13 +525,24 @@ impl Lexer {
         self.peek(ahead).is_some_and(|c| self.is_newline(c))
     }
 
+    /// The here-string at the cursor. The newlines after its opening and before its closing
+    /// belong to them, and an empty one has a single newline for both.
     fn here_string(&mut self) {
-        let quote = self.peek(1).unwrap_or('\'');
+        let expands = self.peek(1).is_some_and(is_double_quote);
+        let closes = if expands {
+            is_double_quote
+        } else {
+            is_single_quote
+        };
         self.pos += 2;
-        let start = self.pos;
+        self.skip_line();
+        if self.peek(0) == Some('\r') && self.peek(1) == Some('\n') {
+            self.pos += 1;
+        }
+        let start = self.pos + 1;
         while self.pos < self.src.len() {
             if self.peek(0).is_some_and(|c| self.is_newline(c))
-                && self.peek(1) == Some(quote)
+                && self.peek(1).is_some_and(closes)
                 && self.peek(2) == Some('@')
             {
                 break;
@@ -502,9 +550,14 @@ impl Lexer {
             self.pos += 1;
         }
         self.skipped(self.pos < self.src.len());
-        let body: String = self.src[start..self.pos].iter().collect();
+        let text = self.src.get(start..self.pos).unwrap_or_default();
+        let text = match text {
+            [text @ .., '\r'] if self.peek(0) == Some('\n') => text,
+            _ => text,
+        };
+        let body: String = text.iter().collect();
         self.pos = (self.pos + 3).min(self.src.len());
-        if quote == '"' {
+        if expands {
             self.scan_substitutions(&body);
         }
         self.out.bodies.push(body);

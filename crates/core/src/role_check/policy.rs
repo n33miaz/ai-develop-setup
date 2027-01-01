@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use super::event::EventSettings;
-use super::shell::{Dialect, Script, parse};
+use super::shell::{Dialect, Script, parse, parse_cmd};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.toml");
 
@@ -547,11 +547,25 @@ impl RolePolicy {
     }
 
     fn script(&self, call: &mut Call, input: &str, dialect: Dialect, depth: u32) {
+        self.checked(call, parse(input, dialect, DEPTH), dialect, depth);
+    }
+
+    /// Text handed to `cmd`. It drops an unquoted `^`; quoting is gone here, so both
+    /// readings count.
+    fn cmd_script(&self, call: &mut Call, input: &str, depth: u32) {
+        let dialect = Dialect::Powershell;
+        self.checked(call, parse_cmd(input, DEPTH), dialect, depth);
+        if input.contains('^') {
+            let dropped = parse_cmd(&input.replace('^', ""), DEPTH);
+            self.checked(call, dropped, dialect, depth);
+        }
+    }
+
+    fn checked(&self, call: &mut Call, script: Script, dialect: Dialect, depth: u32) {
         let Some(depth) = depth.checked_sub(1) else {
             call.unread = true;
             return;
         };
-        let script = parse(input, dialect, DEPTH);
         call.unread |= script.incomplete;
         let trailers = Trailers::of(self, &script);
         for (at, words) in script.commands.iter().enumerate() {
@@ -739,13 +753,8 @@ impl RolePolicy {
             _ => return,
         };
         match operand {
-            Operand::Text(text) => {
-                self.script(call, &text, inner, depth);
-                // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
-                if name == "cmd" && text.contains('^') {
-                    self.script(call, &text.replace('^', ""), inner, depth);
-                }
-            }
+            Operand::Text(text) if name == "cmd" => self.cmd_script(call, &text, depth),
+            Operand::Text(text) => self.script(call, &text, inner, depth),
             Operand::File(file) => {
                 if self.is_forbidden_script(file) {
                     self.found(call, Rule::AgentIdentity);
@@ -754,7 +763,11 @@ impl RolePolicy {
             // No script and no text: the shell reads its input.
             Operand::Input => {
                 for body in bodies {
-                    self.script(call, body, inner, depth);
+                    if name == "cmd" {
+                        self.cmd_script(call, body, depth);
+                    } else {
+                        self.script(call, body, inner, depth);
+                    }
                 }
             }
         }
