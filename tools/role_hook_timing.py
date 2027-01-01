@@ -1,12 +1,13 @@
 """Start time of the role check: how long one call of a built `ads-role-hook` takes.
 
-Each run starts the program, sends one harmless tool call and waits for it to exit, one run at a
-time. The program runs in an empty temporary folder and without an event log, so nothing is kept.
+Each run starts the program, sends one tool call that every role is denied and waits for it to
+exit, one run at a time. The program only reads the command; nothing runs it. It runs in an empty
+temporary folder and without an event log, so nothing is kept.
 
     role_hook_timing.py --hook EXE [--runs N] [--warmup N] [--role ROLE] [--timeout SECONDS]
 
-Prints one JSON line with the times in milliseconds. Exits 1 when a run does not let the call
-pass in silence, because that run would time something other than the check.
+Prints one JSON line with the times in milliseconds. Exits 1 when a run does not answer with the
+denial: a check that fails also exits 0, in silence, so only the answer shows that it ran.
 """
 
 import argparse
@@ -27,14 +28,22 @@ ROLES = ("coordinator", "worker", "audit", "one_off")
 
 
 def payload(folder):
-    """A shell call that every role may make; the hook only reads it, nothing runs the command."""
+    """A shell call that every role is denied; the hook only reads it, nothing runs the command."""
     call = {
         "hook_event_name": "PreToolUse",
         "tool_name": "Bash",
-        "tool_input": {"command": "echo ok"},
+        "tool_input": {"command": "gh pr merge"},
         "cwd": str(folder),
     }
     return json.dumps(call).encode()
+
+
+def denied(stdout):
+    """Whether `stdout` is the answer of the hook that denies the call."""
+    try:
+        return json.loads(stdout)["hookSpecificOutput"]["permissionDecision"] == "deny"
+    except (ValueError, KeyError, TypeError):
+        return False
 
 
 def summarize(samples):
@@ -70,8 +79,8 @@ def measure(hook, runs, warmup, role, timeout, clock=time.perf_counter, run=subp
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
             elapsed = (clock() - started) * 1000
-            if result.returncode != 0 or result.stdout or result.stderr:
-                raise RuntimeError(f"run {index + 1} did not let the call pass in silence")
+            if result.returncode != 0 or result.stderr or not denied(result.stdout):
+                raise RuntimeError(f"run {index + 1} did not answer with the denial")
             if index >= warmup:
                 samples.append(elapsed)
     return samples
