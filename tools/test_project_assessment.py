@@ -507,6 +507,43 @@ class AuditTest(Folder):
                     mock.patch.object(subject, "read_unlinked", side_effect=AssertionError("opened"))):
                 self.assertEqual(subject.check_redo_rate(lanes, None, params)[0], "unknown")
 
+    @unittest.skipUnless(os.name == "nt", "short names are a Windows form")
+    def test_lanes_file_under_the_short_form_of_a_private_name_is_not_opened(self):
+        import ctypes
+
+        rows = "".join(json.dumps({"lane": name}) + "\n" for name in "abcde")
+        params = {**PARAMS, "graph": {**PARAMS["graph"], "extra_secret_markers": ["payroll"]}}
+        folders = ("payroll-2026", ".ssh", "credentials-store", "password-store", "ordinary-folder")
+        self.write({f"{folder}/runs.jsonl": rows for folder in folders})
+        unset = subject.input_key(None, None, None, params)
+        for folder in folders:
+            buffer = ctypes.create_unicode_buffer(32768)
+            ctypes.windll.kernel32.GetShortPathNameW(str(self.root / folder), buffer, len(buffer))
+            short = Path(buffer.value).name
+            if short.lower() in ("", folder):
+                self.skipTest("this volume has no short names")
+            lanes = str(self.root / short / "runs.jsonl")
+            with self.subTest(short):
+                if folder == "ordinary-folder":
+                    self.assertEqual(subject.check_redo_rate(lanes, None, params)[0], "yes")
+                    continue
+                with mock.patch.object(subject, "read_unlinked", side_effect=AssertionError("opened")):
+                    self.assertEqual(subject.check_redo_rate(lanes, None, params)[0], "unknown")
+                self.assertEqual(subject.input_key(None, lanes, None, params), unset)
+
+    @unittest.skipUnless(os.name == "nt", "drive letters are a Windows form")
+    def test_lanes_file_on_a_drive_that_stands_for_a_private_folder_is_not_opened(self):
+        real = os.path.realpath
+        for target in ("\\\\host\\secret-share\\", "C:\\secret-archive"):
+            def resolve(path, *args, target=target, **kwargs):
+                return target if str(path) == "Z:\\" else real(path, *args, **kwargs)
+
+            with (self.subTest(target), mock.patch.object(os.path, "realpath", resolve),
+                    mock.patch.object(subject, "through_link", return_value=False),
+                    mock.patch.object(subject, "in_login_folder", return_value=False),
+                    mock.patch.object(subject, "read_unlinked", side_effect=AssertionError("opened"))):
+                self.assertEqual(subject.check_redo_rate("Z:\\runs.jsonl", None, PARAMS)[0], "unknown")
+
     @unittest.skipIf(os.name == "nt", 'Windows applies ".." before it follows a link')
     def test_parent_of_a_link_is_not_collapsed(self):
         self.repository()

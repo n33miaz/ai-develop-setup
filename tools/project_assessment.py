@@ -192,19 +192,23 @@ def handle_path(handle: int) -> str:
     return os.readlink(f"/proc/self/fd/{handle}")
 
 
+def spelled_out(path: Path) -> Path:
+    """The same absolute path without the Windows short names and drive letters that hide the real names."""
+    if os.name != "nt":
+        return path
+    import ctypes
+
+    expanded, buffer = str(path), ctypes.create_unicode_buffer(32768)
+    if 0 < ctypes.windll.kernel32.GetLongPathNameW(expanded, buffer, len(buffer)) < len(buffer):
+        expanded = buffer.value
+    # A mapped or substituted drive stands for another folder; a drive root cannot be swapped.
+    return Path(os.path.realpath(path.anchor), expanded[len(path.anchor):])
+
+
 def opened_at(handle: int, path: Path) -> bool:
     """True when the file open as handle is at this absolute path, so no link led elsewhere."""
-    expected = str(path)
-    if os.name == "nt":
-        import ctypes
-
-        buffer = ctypes.create_unicode_buffer(32768)
-        if 0 < ctypes.windll.kernel32.GetLongPathNameW(expected, buffer, len(buffer)) < len(buffer):
-            expected = buffer.value
-        # A mapped or substituted drive stands for another folder; a drive root cannot be swapped.
-        expected = os.path.join(os.path.realpath(path.anchor), expected[len(path.anchor):])
     fold = str.casefold if sys.platform == "darwin" else os.path.normcase
-    return fold(handle_path(handle)) == fold(expected)
+    return fold(handle_path(handle)) == fold(str(spelled_out(path)))
 
 
 def read_unlinked(path: Path) -> str:
@@ -390,16 +394,20 @@ def absolute(path: str | Path) -> Path | None:
     return Path(os.path.abspath(path))
 
 
-def lanes_path(lanes: str, params: dict) -> str | None:
-    """Absolute form of --lanes; None when a part of it is private or a link, or it is in a login folder."""
-    path, markers = absolute(lanes), params["graph"]["extra_secret_markers"]
-    if not path or is_private(path.name, False, markers):
-        return None
+def has_private_part(path: Path, markers: list[str]) -> bool:
     # The name of a network share is part of the drive, not one of the parts.
     share = re.split(r"[\\/]", path.drive)[-1]
-    if any(is_private(part, True, markers) for part in (share, *path.parts[1:-1])):
+    return is_private(path.name, False, markers) or any(is_private(part, True, markers)
+                                                        for part in (share, *path.parts[1:-1]))
+
+
+def lanes_path(lanes: str, params: dict) -> str | None:
+    """Real absolute form of --lanes; None when a part of it is private or a link, or it is in a login folder."""
+    path, markers = absolute(lanes), params["graph"]["extra_secret_markers"]
+    if not path or has_private_part(path, markers) or through_link(path):
         return None
-    return None if through_link(path) or in_login_folder(path.parent) else str(path)
+    path = spelled_out(path)
+    return None if has_private_part(path, markers) or in_login_folder(path.parent) else str(path)
 
 
 def read_launches(path: str, params: dict) -> list[dict]:
