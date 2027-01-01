@@ -20,7 +20,7 @@
 {"bodies":[],"commands":[["echo","Ab","B"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"echo `u{41}b \"`u{42}\"","loose":[]}
 {"bodies":[],"commands":[["echo","git","push"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"echo `git push`","loose":[]}
 {"bodies":[],"commands":[["echo","git push\""]],"expands":[false],"fed":[[0,0]],"incomplete":true,"input":"echo \"`git push`\"","loose":[]}
-{"bodies":[],"commands":[["echo","echo \\","a\\\""]],"expands":[false],"fed":[[0,0]],"incomplete":true,"input":"echo \"`echo \\\"a\\\"`\"","loose":[]}
+{"bodies":[],"commands":[["echo","\u001bcho \\","a\\\""]],"expands":[false],"fed":[[0,0]],"incomplete":true,"input":"echo \"`echo \\\"a\\\"`\"","loose":[]}
 {"bodies":[],"commands":[["echo","\\git","push\\"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"echo \\`git push\\`","loose":[]}
 {"bodies":[],"commands":[["git","status"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"# git push\ngit status","loose":[]}
 {"bodies":[],"commands":[["git","status"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"git status # git push","loose":[]}
@@ -126,7 +126,7 @@
 {"bodies":[],"commands":[["cat"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"cat <<< 'git push'","loose":[]}
 {"bodies":[],"commands":[["git","push"],["cat"]],"expands":[false,false],"fed":[[0,0],[0,1]],"incomplete":false,"input":"cat <<<$(git push)","loose":[]}
 {"bodies":[],"commands":[["cat"],["git","push"],["EOF"],["a"]],"expands":[false,false,false,false],"fed":[[0,0],[1,1],[2,2],[3,3]],"incomplete":false,"input":"cat <<EOF\ngit push\nEOF\na","loose":[]}
-{"bodies":[],"commands":[["cat"],["git","push"],["","a\nEOF"],["b"]],"expands":[false,false,false,false],"fed":[[0,0],[1,1],[1,2],[3,3]],"incomplete":false,"input":"cat <<EOF\n$(git push) `a`\nEOF\nb","loose":[]}
+{"bodies":[],"commands":[["cat"],["git","push"],["","\u0007\nEOF"],["b"]],"expands":[false,false,false,false],"fed":[[0,0],[1,1],[1,2],[3,3]],"incomplete":false,"input":"cat <<EOF\n$(git push) `a`\nEOF\nb","loose":[]}
 {"bodies":[],"commands":[["cat"],["git","push"],[""],["EOF"],["b"]],"expands":[false,false,false,false,false],"fed":[[0,0],[1,1],[1,2],[3,3],[4,4]],"incomplete":false,"input":"cat <<'EOF'\n$(git push)\nEOF\nb","loose":[]}
 {"bodies":[],"commands":[["cat"],["git","push"],[""],["EOF"]],"expands":[false,false,false,false],"fed":[[0,0],[1,1],[1,2],[3,3]],"incomplete":false,"input":"cat <<\\EOF\n$(git push)\nEOF","loose":[]}
 {"bodies":[],"commands":[["cat"],["a"],["E","F"],["b"]],"expands":[false,false,false,false],"fed":[[0,0],[1,1],[2,2],[3,3]],"incomplete":false,"input":"cat <<\"E F\"\na\nE F\nb","loose":[]}
@@ -137,11 +137,11 @@
 {"bodies":[],"commands":[["cat"],["a"]],"expands":[false,false],"fed":[[0,0],[1,1]],"incomplete":false,"input":"cat <<EOF\na","loose":[]}
 {"bodies":[],"commands":[["cat"],["a"],["EOF"],[""]],"expands":[false,false,false,false],"fed":[[0,0],[1,1],[2,2],[0,3]],"incomplete":false,"input":"$(cat <<EOF\na\nEOF\n)","loose":[]}
 {"bodies":[],"commands":[["cat"],["a"],["EOF"],["b"]],"expands":[false,false,false,false],"fed":[[0,0],[1,1],[2,2],[3,3]],"incomplete":false,"input":"cat <<$'EOF'\na\nEOF\nb","loose":[]}
-{"bodies":["\ngit push"],"commands":[[""],["a"]],"expands":[false,false],"fed":[[0,0],[1,1]],"incomplete":false,"input":"@'\ngit push\n'@ | a","loose":[]}
-{"bodies":["\n$(git push)"],"commands":[["git","push"],[""]],"expands":[false,false],"fed":[[0,0],[0,1]],"incomplete":false,"input":"@\"\n$(git push)\n\"@","loose":[]}
-{"bodies":["\nb"],"commands":[["a","=",""]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"a = @'\nb\n'@","loose":[]}
+{"bodies":["git push"],"commands":[["a"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"@'\ngit push\n'@ | a","loose":[]}
+{"bodies":["$(git push)"],"commands":[["git","push"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"@\"\n$(git push)\n\"@","loose":[0]}
+{"bodies":["b"],"commands":[["a","=",""]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"a = @'\nb\n'@","loose":[]}
 {"bodies":[],"commands":[["a@\nb\n@"]],"expands":[false],"fed":[[0,0]],"incomplete":true,"input":"a@'\nb\n'@","loose":[]}
-{"bodies":["\nopen"],"commands":[[""]],"expands":[false],"fed":[[0,0]],"incomplete":true,"input":"@'\nopen","loose":[]}
+{"bodies":["open"],"commands":[],"expands":[],"fed":[],"incomplete":true,"input":"@'\nopen","loose":[]}
 {"bodies":[],"commands":[["@x","a"]],"expands":[true],"fed":[[0,0]],"incomplete":false,"input":"@'x' a","loose":[]}
 {"bodies":[],"commands":[["C:\\a b\\git.exe","push"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"& \"C:\\a b\\git.exe\" push","loose":[]}
 {"bodies":[],"commands":[["$x","push"]],"expands":[true],"fed":[[0,0]],"incomplete":false,"input":"& $x push","loose":[]}
@@ -149,9 +149,9 @@
 {"bodies":[],"commands":[["a b","c"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":". 'a b' c","loose":[]}
 {"bodies":[],"commands":[["a",".","b"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"a . b","loose":[]}
 {"bodies":[],"commands":[["a","-c:.","b"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"a -c:.'b'","loose":[]}
-{"bodies":[],"commands":[["a","push"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"'a' push","loose":[]}
-{"bodies":[],"commands":[["a","b"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"'a'b","loose":[]}
-{"bodies":[],"commands":[["b"],["a",""]],"expands":[false,false],"fed":[[0,0],[0,1]],"incomplete":false,"input":"\"a\"$(b)","loose":[]}
+{"bodies":["a","push"],"commands":[],"expands":[],"fed":[],"incomplete":false,"input":"'a' push","loose":[]}
+{"bodies":["a","b"],"commands":[],"expands":[],"fed":[],"incomplete":false,"input":"'a'b","loose":[]}
+{"bodies":["a"],"commands":[["b"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"\"a\"$(b)","loose":[0]}
 {"bodies":[],"commands":[["git","--%","push","\"a","|","b\""],["c"]],"expands":[false,false],"fed":[[0,0],[1,1]],"incomplete":false,"input":"git --% push \"a | b\" | c","loose":[]}
 {"bodies":[],"commands":[["$x","--%","$(git","push)"]],"expands":[true],"fed":[[0,0]],"incomplete":true,"input":"$x --% $(git push)","loose":[]}
 {"bodies":[],"commands":[["$x.y--%","a","b"]],"expands":[true],"fed":[[0,0]],"incomplete":true,"input":"$x.y--% a \"b\"","loose":[]}
@@ -163,7 +163,7 @@
 {"bodies":[],"commands":[["\\git","push"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"\\git push","loose":[]}
 {"bodies":[],"commands":[["g\\it","push"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"g\\it push","loose":[]}
 {"bodies":[],"commands":[["git","push"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"g`it push","loose":[]}
-{"bodies":[],"commands":[["git","push"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"'git' push","loose":[]}
+{"bodies":["git","push"],"commands":[],"expands":[],"fed":[],"incomplete":false,"input":"'git' push","loose":[]}
 {"bodies":[],"commands":[["git","push"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"g\"\"it push","loose":[]}
 {"bodies":[],"commands":[["a","\\"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"a \\","loose":[]}
 {"bodies":[],"commands":[["a"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"a `","loose":[]}
@@ -173,9 +173,9 @@
 {"bodies":[],"commands":[["."]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":".","loose":[]}
 {"bodies":[],"commands":[],"expands":[],"fed":[],"incomplete":false,"input":">","loose":[]}
 {"bodies":[],"commands":[],"expands":[],"fed":[],"incomplete":false,"input":"<","loose":[]}
-{"bodies":[],"commands":[[""]],"expands":[false],"fed":[[0,0]],"incomplete":true,"input":"\"","loose":[]}
-{"bodies":[],"commands":[[""]],"expands":[false],"fed":[[0,0]],"incomplete":true,"input":"'","loose":[]}
+{"bodies":[],"commands":[],"expands":[],"fed":[],"incomplete":true,"input":"\"","loose":[]}
+{"bodies":[],"commands":[],"expands":[],"fed":[],"incomplete":true,"input":"'","loose":[]}
 {"bodies":[],"commands":[["\\"]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"\\","loose":[]}
 {"bodies":[],"commands":[],"expands":[],"fed":[],"incomplete":false,"input":"`","loose":[]}
-{"bodies":[],"commands":[[""]],"expands":[false],"fed":[[0,0]],"incomplete":false,"input":"\"\"","loose":[]}
+{"bodies":[],"commands":[],"expands":[],"fed":[],"incomplete":false,"input":"\"\"","loose":[]}
 {"bodies":[],"commands":[],"expands":[],"fed":[],"incomplete":false,"input":"","loose":[]}

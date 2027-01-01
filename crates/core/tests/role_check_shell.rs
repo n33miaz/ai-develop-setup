@@ -1588,6 +1588,168 @@ fn prefixes_stay_in_front_of_the_program() {
     );
 }
 
+#[test]
+fn powershell_strings_that_stand_alone_are_text_and_not_commands() {
+    for (input, bodies) in [
+        ("'Get-Date'", &["Get-Date"][..]),
+        ("\"Get-Date\"", &["Get-Date"]),
+        ("\u{2018}Get-Date\u{2019}", &["Get-Date"]),
+        ("if ('git' -eq $x) {}", &["git", "-eq", "$x"]),
+        ("'git' + ' push'", &["git", "+", " push"]),
+        ("& {'git'}", &["git"]),
+        ("''", &[]),
+        ("@'\ngit push\n'@", &["git push"]),
+    ] {
+        let script = parse(input, Dialect::Powershell, 3);
+        let named = script.commands.iter().any(|c| c[0] != "if");
+        assert!(!named, "{input:?}: {:?}", script.commands);
+        assert_eq!(script.bodies, bodies, "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
+    }
+    for input in [
+        "& 'Get-Date'",
+        "&'Get-Date'",
+        ". 'Get-Date'",
+        ".\"Get-Date\"",
+        "& ('Get-Date')",
+        "& (('Get-Date'))",
+    ] {
+        assert_eq!(
+            commands(input, Dialect::Powershell),
+            words(&[&["Get-Date"]]),
+            "{input:?}"
+        );
+    }
+    for input in ["& $('Get-Date')", "& \"$('Get-Date')\""] {
+        assert!(
+            has(input, Dialect::Powershell, 3, &["Get-Date"]),
+            "{input:?}"
+        );
+    }
+    let fed = parse("\"$(git push)\" | b", Dialect::Powershell, 3);
+    assert_eq!(fed.commands, words(&[PUSH, &["b"]]));
+    assert_eq!((fed.loose, fed.fed), (vec![0], vec![0..0, 1..1]));
+}
+
+#[test]
+fn powershell_keeps_typographic_quotes_that_delimit_nothing() {
+    for (input, word) in [
+        ("show \"A\u{2019}B\"", "A\u{2019}B"),
+        ("show 'A\u{201d}B'", "A\u{201d}B"),
+        ("show `\u{2019}", "\u{2019}"),
+        ("show \"`\u{201d}\"", "\u{201d}"),
+        ("show \u{2018}a\u{201b}", "a"),
+        ("show \u{201c}a\u{201e}", "a"),
+        ("show a\u{2018}b c\u{2019}d", "ab cd"),
+        // Of a doubled quote PowerShell keeps the second one.
+        ("show 'a\u{2019}\u{2018}b'", "a\u{2018}b"),
+        ("show \"a\u{201d}\"b\"", "a\"b"),
+    ] {
+        let script = parse(input, Dialect::Powershell, 3);
+        assert_eq!(script.commands, words(&[&["show", word]]), "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
+    }
+    let here = "$x = @\u{2018}\nit\u{2019}s \u{201c}ok\u{201d}\n\u{2019}@";
+    let script = parse(here, Dialect::Powershell, 3);
+    assert_eq!(script.bodies, ["it\u{2019}s \u{201c}ok\u{201d}"]);
+    assert!(!script.incomplete);
+}
+
+#[test]
+fn powershell_control_escapes_decode_in_and_out_of_quotes() {
+    for (escape, decoded) in [
+        ("`0", "\0"),
+        ("`a", "\u{7}"),
+        ("`b", "\u{8}"),
+        ("`e[", "\u{1b}["),
+        ("`f", "\u{c}"),
+        ("`n", "\n"),
+        ("`r", "\r"),
+        ("`t", "\t"),
+        ("`v", "\u{b}"),
+        ("`u{e9}", "\u{e9}"),
+        ("`z", "z"),
+        ("`$", "$"),
+    ] {
+        let word = format!("a{decoded}b");
+        for input in [format!("show \"a{escape}b\""), format!("show a{escape}b")] {
+            let script = parse(&input, Dialect::Powershell, 3);
+            assert_eq!(script.commands, words(&[&["show", &word]]), "{input:?}");
+            assert!(!script.incomplete, "{input:?}");
+        }
+    }
+    // Windows PowerShell has no escape character here and reads `merge`.
+    for input in ["gh pr m`erge", "gh pr \"m`erge\""] {
+        assert!(parse(input, Dialect::Powershell, 3).incomplete, "{input:?}");
+    }
+}
+
+#[test]
+fn powershell_here_string_bodies_leave_out_the_delimiter_lines() {
+    for (lines, body) in [
+        ("\nok\n", "ok"),
+        ("  \n  ok  \n\n", "  ok  \n"),
+        ("\na\nb\n", "a\nb"),
+        ("\n\n", ""),
+        ("\n", ""),
+    ] {
+        for quote in ['\'', '"'] {
+            for newline in ["\n", "\r\n"] {
+                let input = format!("$x = @{quote}{lines}{quote}@").replace('\n', newline);
+                let script = parse(&input, Dialect::Powershell, 3);
+                assert_eq!(script.bodies, [body.replace('\n', newline)], "{input:?}");
+                assert!(!script.incomplete, "{input:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn ansi_c_byte_escapes_are_joined_into_utf8_text() {
+    for (input, text) in [
+        ("show $'\\xC3\\xA9'", "\u{e9}"),
+        ("show $'\\303\\251'", "\u{e9}"),
+        ("show $'a\\xe2\\202\\xACb'", "a\u{20ac}b"),
+        ("show $'\\u00e9\u{e9}\\x41\\101'", "\u{e9}\u{e9}AA"),
+        ("show $'a\\xFFb'", "a\u{fffd}b"),
+        ("show $'\\xC3\\xA9\\x00c'", "\u{e9}"),
+    ] {
+        let script = parse(input, Dialect::Posix, 3);
+        assert_eq!(script.commands, words(&[&["show", text]]), "{input:?}");
+        assert!(!script.incomplete, "{input:?}");
+    }
+}
+
+#[test]
+fn powershell_blocks_without_their_brace_are_reported() {
+    for input in [
+        "if ($true) { Write-Output ok",
+        "if ($a) { if ($b) { Write-Output ok }",
+        "if ($a) { Write-Output '}'",
+        "if ($a) { Write-Output `}",
+        "if ($a) { # }",
+        "$x = @{a = 1",
+        "Write-Output $(if ($a) { b)",
+        "Write-Output }",
+        "Write-Output ({)}",
+        "{ ( } )",
+    ] {
+        assert!(parse(input, Dialect::Powershell, 3).incomplete, "{input:?}");
+    }
+    for input in [
+        "if ($a) { if ($b) { Write-Output ok } }",
+        "Write-Output '{' \"{\" `{ ${a{} # {",
+        "$x = @{a = @{b = (c { d })}}",
+        "Write-Output $(if ($a) { b })",
+        "$x = @'\n{\n'@",
+    ] {
+        assert!(
+            !parse(input, Dialect::Powershell, 3).incomplete,
+            "{input:?}"
+        );
+    }
+}
+
 /// Runs the rows in the shells of this machine, with a stub as the only `git` they can find.
 #[cfg(unix)]
 mod real_shells {

@@ -674,3 +674,49 @@ fn unknown_rule_role_and_mode_names_are_refused() {
     let text = DEFAULT_POLICY.replace("\npublish = \"deny\"", "\npublish = \"block\"");
     assert!(RolePolicy::from_toml(&text).is_err());
 }
+
+#[test]
+fn powershell_text_reaches_the_command_that_reads_it() {
+    for_every_role(
+        &[
+            "'Co-authored-by: A' | git commit -F -",
+            "'fix: x', 'Co-authored-by: A' | git commit -F -",
+            "\"$(Write-Output 'Co-authored-by: A')\" | git commit -F -",
+            "@'\nfix: x\n\nCo-authored-by: A\n'@ | git commit -F -",
+        ],
+        Dialect::Powershell,
+        Some(Rule::CoauthorTrailer),
+    );
+    for_every_role(
+        &["'gh pr merge 1' | bash"],
+        Dialect::Powershell,
+        Some(Rule::DirectMerge),
+    );
+    for_every_role(
+        &["'commit-as-agent.sh'", "'gh pr merge 1'"],
+        Dialect::Powershell,
+        None,
+    );
+}
+
+/// cmd runs a quoted first word, which PowerShell would only print.
+#[test]
+fn cmd_runs_a_quoted_program() {
+    for_every_role(
+        &[
+            "cmd /c '\"commit-as-agent.sh\"'",
+            "cmd /c '(\"commit-as-agent.sh\")'",
+            "cmd /c 'cd x && \"commit-as-agent.sh\"'",
+            "cmd /c '\"commit-as-^agent.sh\"'",
+            "& ('commit-as-agent.sh')",
+            "& $('commit-as-agent.sh')",
+        ],
+        Dialect::Powershell,
+        Some(Rule::AgentIdentity),
+    );
+    for_every_role(
+        &["cmd /c '\"gh\" pr merge 1'"],
+        Dialect::Powershell,
+        Some(Rule::DirectMerge),
+    );
+}

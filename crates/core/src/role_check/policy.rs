@@ -739,7 +739,11 @@ impl RolePolicy {
             _ => return,
         };
         match operand {
-            Operand::Text(text) => {
+            Operand::Text(mut text) => {
+                // cmd runs a quoted first word, which PowerShell only does after `&`.
+                if name == "cmd" {
+                    text.insert_str(0, "& ");
+                }
                 self.script(call, &text, inner, depth);
                 // cmd drops an unquoted `^`; quoting is gone here, so both readings count.
                 if name == "cmd" && text.contains('^') {
