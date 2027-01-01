@@ -16,7 +16,10 @@ use ads_core::gate::{AbsPath, GatePolicy, HostFacts};
 use ads_core::organization_drift::{ChangeKind, Rule};
 use ads_core::organize::portable::PortableError;
 use ads_core::organize::{self, Fence, OrganizePolicy, PlanError, VerifyError};
-use ads_daemon::organize::{OrganizeError, OrganizeService, RULES_BACKUP_FILE, RULES_FILE};
+use ads_daemon::organize::{
+    OrganizeError, OrganizeService, RULES_BACKUP_FILE, RULES_FILE, SYNC_BACKUP_FILE, SYNC_FILE,
+};
+use ads_private_dir::{ControlDir, Identity};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
@@ -514,4 +517,61 @@ fn accepted_rule_changes_become_a_new_dry_run_plan() {
             .unwrap(),
         []
     );
+}
+
+#[test]
+fn accepted_rules_and_the_last_sync_are_saved_with_the_replaced_state() {
+    let machine = Machine::new("rules-save");
+    let remote = OrganizeService::new(
+        true,
+        OrganizePolicy::parse(
+            &organize::DEFAULT_POLICY
+                .replace("other_folder = \"other\"", "other_folder = \"remote\""),
+        )
+        .unwrap(),
+        machine.gate(),
+        vec![abs(&machine.cli_profile)],
+    );
+    let carried = machine.folder("carried", &[]);
+    remote.export_rules(&carried).unwrap();
+    let inbox = machine.folder("inbox", &[("unknown.zzz", "content")]);
+    let local = machine.service();
+    let path = machine.base.join("sync-state");
+    let state = ControlDir::open(&path, &Identity::current().unwrap()).unwrap();
+    assert!(local.saved_rule_sync(&state).unwrap().is_none());
+
+    let offered = local.detect_rule_drift(&carried, None).unwrap();
+    let (synced, _) = local
+        .plan_rule_changes(&carried, None, &offered, &inbox)
+        .unwrap();
+    assert!(!path.join(SYNC_FILE).exists(), "a plan saves nothing");
+    synced.save_rule_sync(&state, &carried, None).unwrap();
+
+    let (restored, last_sync) = local.saved_rule_sync(&state).unwrap().unwrap();
+    let last_sync = last_sync.unwrap();
+    assert_eq!(
+        restored
+            .detect_rule_drift(&carried, Some(last_sync.as_bytes()))
+            .unwrap(),
+        []
+    );
+    assert_eq!(
+        restored.dry_run(&inbox).unwrap().moves.as_slice()[0]
+            .destination
+            .as_str(),
+        "remote/unknown.zzz"
+    );
+    assert_eq!(files(&inbox), expected(&[("unknown.zzz", "content")]));
+
+    let first = fs::read(path.join(SYNC_FILE)).unwrap();
+    restored
+        .save_rule_sync(&state, &carried, Some(last_sync.as_bytes()))
+        .unwrap();
+    assert_eq!(fs::read(path.join(SYNC_BACKUP_FILE)).unwrap(), first);
+
+    fs::write(path.join(SYNC_FILE), "not a state").unwrap();
+    assert!(matches!(
+        local.saved_rule_sync(&state),
+        Err(OrganizeError::SavedState)
+    ));
 }
