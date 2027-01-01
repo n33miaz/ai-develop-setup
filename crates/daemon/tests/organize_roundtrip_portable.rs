@@ -506,4 +506,12 @@ fn accepted_rule_changes_become_a_new_dry_run_plan() {
         files(&inbox),
         expected(&[("remote/unknown.zzz", "content")])
     );
+
+    let next = synced.next_last_sync(&carried, None).unwrap().unwrap();
+    assert_eq!(
+        synced
+            .detect_rule_drift(&carried, Some(next.as_bytes()))
+            .unwrap(),
+        []
+    );
 }

@@ -290,6 +290,22 @@ impl OrganizeService {
         Ok((service, plan))
     }
 
+    /// The text to give as `last_sync` from now on, called on the service
+    /// [`Self::plan_rule_changes`] returned, with the same `folder` and previous `last_sync`.
+    /// It is `organization_drift::last_sync`; the caller keeps it, nothing is written.
+    pub fn next_last_sync(
+        &self,
+        folder: &Path,
+        previous: Option<&[u8]>,
+    ) -> Result<Option<String>, OrganizeError> {
+        let bytes = self.read_rules(folder)?;
+        Ok(organization_drift::last_sync(
+            &self.policy,
+            &bytes,
+            previous,
+        )?)
+    }
+
     /// Plans the sorting of `root` and touches nothing: the folder is only listed. Every item
     /// of the plan is without consent, and the plan is a dry run whatever the policy default.
     ///

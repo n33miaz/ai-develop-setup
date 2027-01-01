@@ -181,6 +181,11 @@ pub fn accept(
         };
     }
 
+    policy_of(local, &flat).ok_or(AcceptError::Invalid)
+}
+
+/// The policy of `local` with exactly the rules of `flat`, if they make a valid one.
+fn policy_of(local: &OrganizePolicy, flat: &Flat) -> Option<OrganizePolicy> {
     let mut categories: BTreeMap<String, Vec<String>> = flat
         .keys()
         .filter_map(|rule| match rule {
@@ -188,23 +193,56 @@ pub fn accept(
             _ => None,
         })
         .collect();
-    for (rule, folder) in &flat {
+    for (rule, folder) in flat {
         if let Rule::Extension(extension) = rule {
-            categories
-                .get_mut(folder)
-                .ok_or(AcceptError::Invalid)?
-                .push(extension.clone());
+            categories.get_mut(folder)?.push(extension.clone());
         }
     }
     let on = |rule| flat.get(&rule).is_some_and(|value| value == "true");
     rules::combine(
         local,
-        flat.get(&Rule::OtherFolder)
-            .cloned()
-            .ok_or(AcceptError::Invalid)?,
+        flat.get(&Rule::OtherFolder).cloned()?,
         on(Rule::SkipHidden),
         on(Rule::PortableMatchCase),
         categories,
     )
-    .map_err(|_| AcceptError::Invalid)
+    .ok()
+}
+
+/// The rules text to keep as the `last_sync` of the next [`detect`], once `local` holds what
+/// was accepted of `incoming`. A rule on which both sides agree takes that value; any other
+/// keeps the one of `previous`, so a change not accepted is offered again. Without `previous`
+/// it takes the local value. `None` when that mix makes no valid rules: keep no last sync
+/// then, and every difference is offered.
+pub fn last_sync(
+    local: &OrganizePolicy,
+    incoming: &[u8],
+    previous: Option<&[u8]>,
+) -> Result<Option<String>, DriftError> {
+    let read = |bytes: &[u8]| rules::parse(bytes, local).and_then(|p| flatten(&p));
+    let ours = flatten(local).map_err(DriftError::Local)?;
+    let theirs = read(incoming).map_err(DriftError::Incoming)?;
+    let base = previous
+        .map(read)
+        .transpose()
+        .map_err(DriftError::LastSync)?;
+
+    let mut agreed = base.unwrap_or_else(|| ours.clone());
+    let all: BTreeSet<&Rule> = ours
+        .keys()
+        .chain(theirs.keys())
+        .chain(agreed.keys())
+        .collect();
+    let settled: Vec<Rule> = all
+        .into_iter()
+        .filter(|rule| ours.get(rule) == theirs.get(rule))
+        .cloned()
+        .collect();
+    for rule in settled {
+        match ours.get(&rule) {
+            Some(value) => agreed.insert(rule, value.clone()),
+            None => agreed.remove(&rule),
+        };
+    }
+    Ok(policy_of(local, &agreed).and_then(|policy| rules::render(&policy).ok()))
 }

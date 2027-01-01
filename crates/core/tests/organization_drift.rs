@@ -1,5 +1,5 @@
 use ads_core::organization_drift::{
-    AcceptError, Change, ChangeKind, DriftError, Rule, accept, detect,
+    AcceptError, Change, ChangeKind, DriftError, Rule, accept, detect, last_sync,
 };
 use ads_core::organize::OrganizePolicy;
 use ads_core::organize::rules::{RulesError, render};
@@ -204,5 +204,57 @@ fn a_change_whose_value_moved_on_is_not_accepted() {
     assert_eq!(
         accept(&local, &now, None, &accepted),
         Err(AcceptError::NotOffered(Rule::OtherFolder))
+    );
+}
+
+#[test]
+fn a_declined_change_is_offered_again_after_the_sync() {
+    let local = with("docs = [\"pdf\"]");
+    let incoming = file(&with("docs = [\"pdf\", \"md\", \"txt\"]"));
+    let previous = file(&local);
+    let offered = detect(&local, &incoming, Some(&previous)).unwrap();
+    let synced = accept(&local, &incoming, Some(&previous), &offered[..1]).unwrap();
+
+    for base in [Some(previous.as_slice()), None] {
+        let next = last_sync(&synced, &incoming, base).unwrap().unwrap();
+        assert_eq!(
+            detect(&synced, &incoming, Some(next.as_bytes())).unwrap(),
+            offered[1..]
+        );
+    }
+}
+
+#[test]
+fn an_accepted_change_later_undone_here_stays_local() {
+    let local = with("docs = [\"pdf\"]");
+    let incoming = file(&with("docs = [\"pdf\", \"md\"]"));
+    let offered = detect(&local, &incoming, None).unwrap();
+    let synced = accept(&local, &incoming, None, &offered).unwrap();
+    let next = last_sync(&synced, &incoming, None).unwrap().unwrap();
+
+    assert_eq!(detect(&local, &incoming, Some(next.as_bytes())), Ok(vec![]));
+}
+
+#[test]
+fn a_change_of_this_machine_alone_stays_out_of_the_next_sync() {
+    let before = with("docs = [\"pdf\"]");
+    let local = with("docs = [\"pdf\", \"md\"]");
+    let next = last_sync(&local, &file(&before), Some(&file(&before)))
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(next.into_bytes(), file(&before));
+}
+
+#[test]
+fn a_mix_that_makes_no_rules_keeps_no_last_sync() {
+    let previous = file(&with("docs = [\"pdf\"]"));
+    let local = with("text = [\"pdf\"]");
+    let incoming = file(&with("other_docs = [\"pdf\"]"));
+
+    assert_eq!(last_sync(&local, &incoming, Some(&previous)), Ok(None));
+    assert_eq!(
+        last_sync(&local, b"version = 9", None),
+        Err(DriftError::Incoming(RulesError::Version))
     );
 }
