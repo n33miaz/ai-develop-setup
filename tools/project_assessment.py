@@ -4,7 +4,8 @@
         [--out DIR] [--json]
 
 Project code is never run, links are never followed, secret and login files are never opened (git status
-is told to leave them out too, so their changes are not counted) and nothing is written without --out.
+is told to leave them out too, so their changes are not counted) and nothing is written without --out,
+which is refused when any part of it is a link.
 Git is read as last fetched and never fetches. Unknown items leave the score.
 
 Exit code: 0 assessed, 2 error. Parameters: defaults/project-assessment.toml.
@@ -172,14 +173,54 @@ def read_text(root: Path, name: str, files: Listing, params: dict) -> str | None
         return None
 
 
+def handle_path(handle: int) -> str:
+    """Where the system says an open file is, whatever has happened to the folders since it was opened."""
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetFinalPathNameByHandleW(
+            ctypes.c_void_p(msvcrt.get_osfhandle(handle)), buffer, len(buffer), 0)
+        if not 0 < length < len(buffer):
+            raise OSError("the location of an open file is not known")
+        return "\\\\" + buffer.value[8:] if buffer.value.startswith("\\\\?\\UNC\\") else buffer.value.removeprefix("\\\\?\\")
+    if sys.platform == "darwin":
+        import fcntl
+
+        return os.fsdecode(fcntl.fcntl(handle, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
+    return os.readlink(f"/proc/self/fd/{handle}")
+
+
+def spelled_out(path: Path) -> Path:
+    """The same absolute path without the Windows short names and drive letters that hide the real names."""
+    if os.name != "nt":
+        return path
+    import ctypes
+
+    expanded, buffer = str(path), ctypes.create_unicode_buffer(32768)
+    if 0 < ctypes.windll.kernel32.GetLongPathNameW(expanded, buffer, len(buffer)) < len(buffer):
+        expanded = buffer.value
+    # A mapped or substituted drive stands for another folder; a drive root cannot be swapped.
+    return Path(os.path.realpath(path.anchor), expanded[len(path.anchor):])
+
+
+def opened_at(handle: int, path: Path) -> bool:
+    """True when the file open as handle is at this absolute path, so no link led elsewhere."""
+    fold = str.casefold if sys.platform == "darwin" else os.path.normcase
+    return fold(handle_path(handle)) == fold(str(spelled_out(path)))
+
+
 def read_unlinked(path: Path) -> str:
-    """Text of a regular file that is not a link and is still the same file once opened."""
+    """Text of the regular file at this absolute path, read only when no link led to it."""
     before = os.lstat(path)
     if is_link(before) or not stat.S_ISREG(before.st_mode):
         raise OSError("not a regular file")
     with open(path, "rb") as handle:
         if identity_of(os.fstat(handle.fileno())) != identity_of(before):
             raise OSError("the file changed while being opened")
+        if not opened_at(handle.fileno(), path):
+            raise OSError("the file was reached through a link")
         return handle.read().decode("utf-8-sig")
 
 
@@ -382,27 +423,53 @@ def check_large_files(files: dict, params: dict) -> tuple[str, str]:
     return status, f"{len(large)} of {total} source files above {limit} bytes: {named(large, params)}"
 
 
-def lanes_path(lanes: str) -> str | None:
-    """Absolute form of --lanes; None when it is in a secret or login folder, or goes through a link."""
-    path = Path(os.path.abspath(lanes))
-    folders = [part.rstrip(" .").lower() for part in path.parts[1:-1]]
-    if is_private(path.name, False, []) or any(
-            part.startswith(CONFIG_DIRS) or part in SECRET_NAMES for part in folders):
-        return None
+def through_link(path: Path) -> bool:
+    """True when a part of an absolute path is a link or cannot be checked; missing parts are not links."""
     # From the root down, so that nothing behind a link is looked at.
     for part in (*reversed(path.parents), path):
         try:
             if is_link(os.lstat(part)):
-                return None
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            return False
         except OSError:
-            break
-    return None if in_login_folder(path.parent) else str(path)
+            return True
+    return False
 
 
-def read_launches(path: str) -> list[dict]:
+def refuse_linked_output(out: Path) -> None:
+    if through_link(out):
+        raise RuntimeError(f"--out goes through a link or cannot be checked: {out}")
+
+
+def absolute(path: str | Path) -> Path | None:
+    """abspath(); None when that would drop a link: outside Windows, ".." applies to the link's target."""
+    parts = Path(path).absolute().parts
+    if os.name != "nt" and any(part == ".." and through_link(Path(*parts[:at])) for at, part in enumerate(parts)):
+        return None
+    return Path(os.path.abspath(path))
+
+
+def has_private_part(path: Path, markers: list[str]) -> bool:
+    # The name of a network share is part of the drive, not one of the parts.
+    share = re.split(r"[\\/]", path.drive)[-1]
+    return is_private(path.name, False, markers) or any(is_private(part, True, markers)
+                                                        for part in (share, *path.parts[1:-1]))
+
+
+def lanes_path(lanes: str, params: dict) -> str | None:
+    """Real absolute form of --lanes; None when a part of it is private or a link, or it is in a login folder."""
+    path, markers = absolute(lanes), params["graph"]["extra_secret_markers"]
+    if not path or has_private_part(path, markers) or through_link(path):
+        return None
+    path = spelled_out(path)
+    return None if has_private_part(path, markers) or in_login_folder(path.parent) else str(path)
+
+
+def read_launches(path: str, params: dict) -> list[dict]:
     text = read_unlinked(Path(path))
     # Checked again: a folder above may have been swapped for a link meanwhile.
-    if lanes_path(path) != path:
+    if lanes_path(path, params) != path:
         raise OSError("the path changed while being read")
     if text.lstrip().startswith("["):
         records = json.loads(text)
@@ -419,11 +486,11 @@ def check_redo_rate(lanes: str | None, project: str | None, params: dict) -> tup
     rules = params["redo"]
     if not lanes:
         return "unknown", "no --lanes file given"
-    path = lanes_path(lanes)
+    path = lanes_path(lanes, params)
     if not path:
         return "unknown", "--lanes names a secret or login path, or goes through a link: not opened"
     try:
-        records = read_launches(path)
+        records = read_launches(path, params)
     except (OSError, ValueError) as exc:
         # Access may come back with the same size and time, so a failed read is not kept.
         return "unknown", f"--lanes file not readable: {type(exc).__name__}", isinstance(exc, OSError)
@@ -653,7 +720,7 @@ def assess(root: Path, params: dict, repo: str | None, lanes: str | None, projec
 def input_key(repo: str | None, lanes: str | None, project: str | None, params: dict) -> str:
     """Fingerprint of everything besides the commit that a stored result depends on."""
     seen = None
-    path = lanes_path(lanes) if lanes else None
+    path = lanes_path(lanes, params) if lanes else None
     if path:
         with contextlib.suppress(OSError):
             info = os.stat(path)
@@ -687,6 +754,11 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
         raise RuntimeError(f"not a folder: {path}")
     if any(part.lower().startswith(CONFIG_DIRS) for part in root.parts) or in_login_folder(root):
         raise RuntimeError("this folder holds the login of a command line tool and is not assessed")
+    if out:
+        given, out = out, absolute(out)
+        if not out:
+            raise RuntimeError(f"--out goes through a link or cannot be checked: {given}")
+        refuse_linked_output(out)
     now = now or datetime.now(timezone.utc)
     with inert_git(root):
         repo = repo or origin_repo(root)
@@ -696,7 +768,7 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
         stored = None
         if stored_at:
             with contextlib.suppress(OSError, ValueError):
-                if not is_link(os.lstat(out)):
+                if not through_link(out):
                     stored = json.loads(read_unlinked(stored_at))
         if reusable(stored, commit, key, now, params):
             # Not written back: the age keeps counting from the full assessment.
@@ -709,7 +781,13 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
         handle, partial = tempfile.mkstemp(suffix=".part", dir=out)
         try:
             with open(handle, "w", encoding="utf-8") as stream:
+                # Nothing is written until the new file is known to be in the folder that was checked.
+                if not opened_at(stream.fileno(), Path(partial)):
+                    raise RuntimeError(f"--out goes through a link or cannot be checked: {out}")
                 stream.write(json.dumps(result, indent=2))
+            # Checked again: a folder swapped for a link meanwhile would receive the report. One swapped after
+            # this does not hold the temporary file, so the replacement fails.
+            refuse_linked_output(out)
             os.replace(partial, stored_at)
         finally:
             with contextlib.suppress(FileNotFoundError):
