@@ -275,11 +275,8 @@ fn run_with_check(
     if current_for_update(product, target, allow_downgrade)? != previous {
         return Err("the current version changed before the update could start".into());
     }
-    if locked.completed_detail(PACKAGE_STEP).flatten() != Some(&previous) {
-        locked
-            .append_entry(PACKAGE_STEP, Outcome::AlreadyDone, Some(&previous))
-            .map_err(|error| journal_error_message(&error))?;
-    }
+    installer_apply::record_current(&mut locked, &previous)
+        .map_err(|error| journal_error_message(&error))?;
 
     // The activation is journaled before the check, so an interrupted run leaves a journal
     // that matches `current` and stays recoverable with `--rollback-apply`.

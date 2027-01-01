@@ -11,11 +11,11 @@ use std::{
 use ads_contracts::RecordUpdateManifestV1;
 
 pub(crate) use crate::journal::Outcome;
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 use crate::shortcuts::REPLACING;
 use crate::{
     first_run::{self, Ensured, StatusSource, ToolState},
-    install::{self, Placed, ProductRoot},
+    install::{self, Placed, PointerTarget, ProductRoot},
     installer_config::InstallerConfig,
     journal,
     plan::UserEnv,
@@ -468,6 +468,43 @@ impl Runner for PackageRunner {
     }
 }
 
+/// Records `current`, the version the pointer names, unless it is the latest completion already.
+/// Called before the pointer moves, so a rollback can return to an activation that stopped before
+/// its journal line.
+pub(crate) fn record_current(locked: &mut journal::Locked, current: &str) -> io::Result<()> {
+    if locked.completed_detail(PACKAGE_STEP).flatten() == Some(current) {
+        return Ok(());
+    }
+    locked.append_entry(PACKAGE_STEP, Outcome::AlreadyDone, Some(current))
+}
+
+/// `record_current` before a package replaces another version. A version that is missing or
+/// damaged is never recorded as active; one that cannot be checked now stops the command.
+fn record_replaced_version(
+    package: &CheckedPackage,
+    root: &Path,
+    file: &str,
+) -> Result<(), String> {
+    let unreadable =
+        |error| format!("current version cannot be checked, nothing was changed: {error}");
+    let product = &package.product;
+    let PointerTarget::Named(current) = product.pointer_target().map_err(unreadable)? else {
+        return Ok(());
+    };
+    if current == package.manifest.build.as_str() {
+        return Ok(());
+    }
+    match product.check_installed(&current) {
+        Ok(()) => {}
+        Err(error) if install::is_transient(&error) => return Err(unreadable(error)),
+        Err(_) => return Ok(()),
+    }
+    let dir = journal::open(root).map_err(|error| journal_error_message(&error))?;
+    journal::Locked::open(&dir, file)
+        .and_then(|mut locked| record_current(&mut locked, &current))
+        .map_err(|error| journal_error_message(&error))
+}
+
 /// `--package <dir> [--manifest <file>] [--public-key <file>]` of the command.
 pub(crate) struct PackageRequest {
     pub(crate) root: PathBuf,
@@ -602,7 +639,11 @@ fn apply_shortcut(
     }
     let failed =
         |detail: &str| journal::append(dir, file, &link.step_id(), Outcome::Failed, Some(detail));
-    failed(REPLACING).map_err(win::StepError::Journal)?;
+    let marker = win::replacement_marker(link).map_err(|reason| win::StepError::Step {
+        reason,
+        journal: None,
+    })?;
+    failed(&marker).map_err(win::StepError::Journal)?;
     win::remove(link, dir, file).map_err(|reason| win::StepError::Step {
         journal: failed(&reason.to_string()).err(),
         reason,
@@ -629,13 +670,13 @@ fn needs_repair(
     let step = link.step_id();
     // Every check reads the same journal, under the same lock.
     let journal = journal::Locked::open(dir, file)?;
-    if crate::shortcuts::win::awaits_receipt(link, &journal) {
+    if crate::shortcuts::win::awaits_receipt(link, &journal)? {
         return Ok(true);
     }
     if journal.receipts(&step).next().is_none() {
         return Ok(false);
     }
-    let unfinished = crate::shortcuts::replacement_under_way(&journal, &step)
+    let unfinished = crate::shortcuts::win::replacing_here(link, &journal)?
         && link.target.is_file()
         && link.is_missing();
     Ok(unfinished || points_nowhere(link))
@@ -690,7 +731,9 @@ pub(crate) fn repair_start(env: UserEnv, protected: &[PathBuf]) -> Result<Vec<St
             .unwrap_or_default();
         for link in &shortcuts.shortcuts {
             let id = link.step_id();
-            if needs_repair(link, &dir, file).map_err(|error| error.to_string())? {
+            let wanted = needs_repair(link, &dir, file)
+                .map_err(|error| format!("step {id} cannot be checked: {error}"))?;
+            if wanted {
                 let outcome = apply_shortcut(link, &dir, file)
                     .map_err(|error| format!("step {id} failed: {error:?}"))?;
                 lines.push(format!("{id}: {}", outcome.label()));
@@ -768,6 +811,9 @@ pub(crate) fn run_install_with(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
+    }
+    if let Some(package) = package.as_ref().filter(|_| !dry_run) {
+        record_replaced_version(package, &root, &config.apply_journal_file)?;
     }
     let recorded = |step: &str| {
         journal::open(&root)

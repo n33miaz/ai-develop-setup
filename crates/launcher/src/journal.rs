@@ -121,6 +121,32 @@ impl Journal {
         Ok(steps.into_iter().map(|entry| entry.step).collect())
     }
 
+    /// The steps that completed, hold a receipt, or have a line whose detail `announces` a
+    /// creation: everything that may have left something on disk.
+    pub(crate) fn steps_that_may_have_created(
+        &self,
+        announces: impl Fn(&str) -> bool,
+    ) -> io::Result<Vec<String>> {
+        let entries = lines(&self.path, &self.bytes)?;
+        let receipts = receipts(&entries).into_iter().map(|(step, _)| step);
+        let announced = entries
+            .iter()
+            .filter(|entry| entry.detail.as_deref().is_some_and(&announces))
+            .map(|entry| entry.step.clone());
+        let completed = completions(entries.clone()).into_iter();
+        let mut steps: Vec<String> = Vec::new();
+        for step in completed
+            .map(|entry| entry.step)
+            .chain(receipts)
+            .chain(announced)
+        {
+            if !steps.contains(&step) {
+                steps.push(step);
+            }
+        }
+        Ok(steps)
+    }
+
     /// See `completion_details`.
     pub(crate) fn completion_details(&self, step: &str) -> io::Result<Vec<String>> {
         activation_history(&self.path, &self.bytes, step)
@@ -407,7 +433,10 @@ fn write_line(file: &mut File, line: &[u8]) -> io::Result<()> {
 /// Replaces the `cut` record at `start`, the end of the locked journal, with a line that keeps
 /// its bytes. When that line cannot be written the journal gets the cut record back.
 fn set_aside(journal: &mut File, start: u64, cut: &[u8]) -> io::Result<Entry> {
-    let kept = String::from_utf8_lossy(cut);
+    // A record cut inside a character is escaped, which keeps its bytes. Every record starts
+    // with `{`, so the prefix cannot be mistaken for one.
+    let kept = std::str::from_utf8(cut)
+        .map_or_else(|_| format!("escaped:{}", cut.escape_ascii()), str::to_owned);
     let line = record_line(CUT_RECORD, Outcome::Failed, Some(&kept))?;
     journal.seek(io::SeekFrom::Start(start))?;
     // The line holds the cut record, so it is longer and covers all of it.
@@ -427,7 +456,7 @@ fn set_aside(journal: &mut File, start: u64, cut: &[u8]) -> io::Result<Entry> {
         schema_version: SCHEMA_VERSION,
         step: CUT_RECORD.to_owned(),
         outcome: Outcome::Failed,
-        detail: Some(kept.into_owned()),
+        detail: Some(kept),
     })
 }
 

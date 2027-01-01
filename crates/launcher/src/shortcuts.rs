@@ -19,23 +19,41 @@ const SHORTCUT_EXTENSION: &str = "lnk";
 /// the step starts with it, a missing shortcut is an unfinished repair and not a user's deletion.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) const REPLACING: &str = "replacing a shortcut whose target does not exist";
+/// Follows `REPLACING` and precedes the resolved path of the shortcut being replaced.
+const REPLACING_AT: &str = ": destination ";
+/// Starts the journal detail, before the receipt, of a shortcut about to take its name. The line is
+/// not a completion: it only proves, if the process stops, that the installer made that file.
+pub(crate) const CREATING: &str = "creating shortcut ";
+
+/// `None` when no replacement is under way; otherwise its destination, which lines written by
+/// earlier versions do not name.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn replacement<'a>(journal: &'a Locked, step: &str) -> Option<Option<&'a str>> {
+    let rest = journal.latest_detail(step)?.strip_prefix(REPLACING)?;
+    if let Some(named) = rest.strip_prefix(REPLACING_AT) {
+        return Some(named.split(": ").next());
+    }
+    (rest.is_empty() || rest.starts_with(": ")).then_some(None)
+}
 
 #[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn replacing_detail(destination: &str) -> String {
+    format!("{REPLACING}{REPLACING_AT}{destination}")
+}
+
+#[cfg(test)]
 pub(crate) fn replacement_under_way(journal: &Locked, step: &str) -> bool {
-    journal
-        .latest_detail(step)
-        .and_then(|detail| detail.strip_prefix(REPLACING))
-        .is_some_and(|reason| reason.is_empty() || reason.starts_with(": "))
+    replacement(journal, step).is_some()
 }
 
 /// `text` as the detail of a line that leaves the replacement it belongs to, if any, under way.
 /// One line says both, so no stop can separate them.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn unfinished(journal: &Locked, step: &str, text: &str) -> String {
-    if replacement_under_way(journal, step) {
-        format!("{REPLACING}: {text}")
-    } else {
-        text.to_owned()
+    match replacement(journal, step) {
+        Some(Some(destination)) => format!("{}: {text}", replacing_detail(destination)),
+        Some(None) => format!("{REPLACING}: {text}"),
+        None => text.to_owned(),
     }
 }
 

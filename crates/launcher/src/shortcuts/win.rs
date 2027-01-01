@@ -1,4 +1,4 @@
-use super::{Shortcut, ShortcutLocation};
+use super::{CREATING, Shortcut, ShortcutLocation};
 use crate::{
     installer_apply::journal_error_message,
     journal::{self, Outcome},
@@ -29,10 +29,6 @@ use windows::{
     },
     core::{HSTRING, Interface},
 };
-
-/// Starts the journal detail, before the receipt, of a shortcut about to take its name. The line is
-/// not a completion: it only proves, if the process stops, that the installer made that file.
-const CREATING: &str = "creating shortcut ";
 
 #[derive(Debug)]
 pub(crate) enum StepError {
@@ -170,6 +166,41 @@ fn open_shortcut_folder(shortcut: &Shortcut, create: bool) -> io::Result<(Vec<Fi
     Ok((parents, current.join(file_name)))
 }
 
+/// The path `open_shortcut_folder` resolves to, also while the folders below the base are absent.
+fn destination(shortcut: &Shortcut) -> io::Result<String> {
+    let (base, subdirs, file_name) = split_shortcut_path(shortcut)?;
+    if ads_private_dir::is_network_path(base) {
+        return Err(io::Error::other("expected a local shortcut folder"));
+    }
+    let mut path = fs::canonicalize(base)?;
+    path.extend(subdirs);
+    path.push(file_name);
+    path.into_os_string()
+        .into_string()
+        .map_err(|_| io::Error::other("shortcut destination is not valid Unicode"))
+}
+
+/// The journal detail of a shortcut about to be removed and created again.
+pub(crate) fn replacement_marker(shortcut: &Shortcut) -> io::Result<String> {
+    destination(shortcut).map(|path| super::replacing_detail(&path))
+}
+
+/// Whether a replacement of the shortcut at this destination is under way. A marker that names no
+/// destination belongs to the one of the latest receipt.
+pub(crate) fn replacing_here(shortcut: &Shortcut, journal: &journal::Locked) -> io::Result<bool> {
+    let step = shortcut.step_id();
+    let Some(named) = super::replacement(journal, &step) else {
+        return Ok(false);
+    };
+    let here = match destination(shortcut) {
+        Ok(here) => here,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let started = named.or_else(|| journal.receipts(&step).next().and_then(destination_of));
+    Ok(started.is_none_or(|started| started == here))
+}
+
 fn identity(file: &File) -> io::Result<String> {
     let [volume, low, high] = ads_private_dir::file_id(file)?;
     Ok(format!(
@@ -293,6 +324,20 @@ fn publish(
     Ok(())
 }
 
+/// The receipts announced for `destination` that no completion ended. A completion ends the
+/// announcements before it, unless it names another destination.
+fn announced<'a>(step: &str, journal: &'a journal::Locked, destination: &str) -> Vec<&'a str> {
+    journal
+        .results(step)
+        .take_while(|(completed, detail)| {
+            let elsewhere = detail.and_then(destination_of);
+            !completed || elsewhere.is_some_and(|other| other != destination)
+        })
+        .filter_map(|(completed, detail)| detail.filter(|_| !completed))
+        .filter_map(|detail| detail.split_once(CREATING).map(|(_, receipt)| receipt))
+        .collect()
+}
+
 /// The receipt of the shortcut on disk when its creation was announced but not recorded as done:
 /// the process stopped in between. Only the exact file that was announced has that receipt.
 fn announced_receipt(
@@ -303,16 +348,7 @@ fn announced_receipt(
     let Some(destination) = resolved_path.to_str() else {
         return Ok(None);
     };
-    // A completion ends the announcements before it, unless it names another destination.
-    let announced: Vec<&str> = journal
-        .results(step)
-        .take_while(|(completed, detail)| {
-            let elsewhere = detail.and_then(destination_of);
-            !completed || elsewhere.is_some_and(|other| other != destination)
-        })
-        .filter_map(|(completed, detail)| detail.filter(|_| !completed))
-        .filter_map(|detail| detail.split_once(CREATING).map(|(_, receipt)| receipt))
-        .collect();
+    let announced = announced(step, journal, destination);
     if announced.is_empty() {
         return Ok(None);
     }
@@ -323,11 +359,22 @@ fn announced_receipt(
     Ok(announced.contains(&&*receipt).then_some(receipt))
 }
 
-/// Whether the shortcut exists and only the record of its creation is missing.
-pub(crate) fn awaits_receipt(shortcut: &Shortcut, journal: &journal::Locked) -> bool {
-    open_shortcut_folder(shortcut, false)
-        .and_then(|(_parents, path)| announced_receipt(&shortcut.step_id(), journal, &path))
-        .is_ok_and(|receipt| receipt.is_some())
+/// Whether the shortcut exists and only the record of its creation is missing. A shortcut that
+/// cannot be read while its creation is unconfirmed is an error, not a no.
+pub(crate) fn awaits_receipt(shortcut: &Shortcut, journal: &journal::Locked) -> io::Result<bool> {
+    let step = shortcut.step_id();
+    let check = || {
+        let destination = destination(shortcut)?;
+        if announced(&step, journal, &destination).is_empty() {
+            return Ok(false);
+        }
+        let (_parents, path) = open_shortcut_folder(shortcut, false)?;
+        announced_receipt(&step, journal, &path).map(|receipt| receipt.is_some())
+    };
+    match check() {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        result => result,
+    }
 }
 
 fn ensure(shortcut: &Shortcut, journal: &mut journal::Locked) -> io::Result<Ensured> {
@@ -803,7 +850,11 @@ pub(crate) fn remove(
         Err(error) => return Err(error),
     };
     let recorded = receipts_for(&journal, &step, destination);
-    if journal.completed_detail(&step) == Some(None) || recorded.is_empty() {
+    // An announced creation that was never confirmed is the installer's file too.
+    let announced = announced(&step, &journal, destination);
+    if journal.completed_detail(&step) == Some(None)
+        || (recorded.is_empty() && announced.is_empty())
+    {
         return Err(io::Error::other("recorded shortcut has no receipt"));
     }
     let (identity, hash) = describe(&mut found_file)?;
@@ -811,6 +862,7 @@ pub(crate) fn remove(
     let receipt = format!("{found}:{destination}");
     if !recorded
         .into_iter()
+        .chain(announced)
         .any(|record| record == receipt || record == found)
     {
         return Err(io::Error::other("recorded shortcut has changed"));

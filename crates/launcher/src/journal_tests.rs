@@ -232,7 +232,9 @@ fn a_last_record_cut_in_the_middle_of_its_write_is_set_aside_on_resume() {
         assert_eq!(lines.len(), 3, "{text}");
         let kept: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(kept["outcome"], "failed");
-        assert_eq!(kept["detail"], *String::from_utf8_lossy(cut));
+        let exact = std::str::from_utf8(cut)
+            .map_or_else(|_| format!("escaped:{}", cut.escape_ascii()), str::to_owned);
+        assert_eq!(kept["detail"], *exact);
     }
 }
 
@@ -457,4 +459,17 @@ fn a_partially_written_line_is_removed_and_the_journal_stays_usable() {
         fs::read_to_string(dir.0.join(FILE)).unwrap(),
         line("layout") + &line("first-run")
     );
+}
+
+#[test]
+fn a_record_cut_inside_a_character_keeps_its_exact_bytes() {
+    let mut kept = Vec::new();
+    for lead in [0xc2, 0xc3] {
+        let dir = seeded(&[b'{', lead]);
+        recover(&private(&dir), FILE).unwrap();
+        let text = fs::read_to_string(dir.0.join(FILE)).unwrap();
+        let line: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+        kept.push(line["detail"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(kept, [r"escaped:{\xc2", r"escaped:{\xc3"]);
 }
