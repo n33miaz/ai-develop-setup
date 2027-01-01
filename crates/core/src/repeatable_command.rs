@@ -165,6 +165,18 @@ const STATUS_LETTERS: Letters = Letters {
     valued: "Mu",
 };
 
+/// Git takes `+` or `-` between `%` and the name of a placeholder.
+const SIGNATURE_PLACEHOLDERS: [&str; 3] = ["%G", "%+G", "%-G"];
+
+/// Standard input, or a path into the devices or processes of the system.
+fn is_stream(arg: &str) -> bool {
+    let mut parts = arg.split('/');
+    arg == "-"
+        || arg != "/dev/null"
+            && (arg.starts_with('/') || arg.starts_with(".."))
+            && parts.any(|part| part == "dev" || part == "proc")
+}
+
 /// `command` is `None` for `git diff`.
 pub(crate) fn is_repeatable(command: Option<Command>, args: &[&str]) -> bool {
     let (names, letters) = match command {
@@ -180,7 +192,11 @@ pub(crate) fn is_repeatable(command: Option<Command>, args: &[&str]) -> bool {
             return true;
         }
         // `%G` in a format runs the program that checks signatures.
-        if arg.contains("%G") {
+        if SIGNATURE_PLACEHOLDERS.iter().any(|mark| arg.contains(mark)) {
+            return false;
+        }
+        // What `git diff` reads from a stream is gone when it reads again.
+        if command.is_none() && is_stream(arg) {
             return false;
         }
         // Also after `--`, which git may take as the value of the option before it. No short

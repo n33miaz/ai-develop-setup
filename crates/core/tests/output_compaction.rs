@@ -639,3 +639,36 @@ fn only_commands_that_are_safe_to_repeat_are_accepted() {
         assert_eq!(decide(&policy, command), Ok(()), "{command}");
     }
 }
+
+/// A signature placeholder may carry a modifier, and a stream is empty when read again.
+#[test]
+fn signature_modifiers_and_stream_operands_are_not_repeated() {
+    let text = replaced(
+        &executor_text(),
+        "include_diffs = false",
+        "include_diffs = true",
+    );
+    let policy = parse(&text);
+    for command in [
+        "git log -1 --format=%+GS",
+        "git log -1 --format=%-GS",
+        "git log -1 --pretty=%+GK",
+        "git diff --no-index --numstat - src/a",
+        "git diff --no-index -- src/a -",
+        "git diff - src/a",
+        "git diff --no-index /dev/stdin src/a",
+        "git diff --no-index //dev/fd/0 src/a",
+        "git diff --no-index /proc/self/fd/0 src/a",
+        "git diff --no-index ../../dev/stdin src/a",
+    ] {
+        let refused = Err(Refusal::NotRepeatable);
+        assert_eq!(decide(&policy, command), refused, "{command}");
+    }
+    for command in [
+        "git log -1 --format=%+s",
+        "git diff --no-index /dev/null src/a",
+        "git diff --stat -- src/dev/a ./-",
+    ] {
+        assert_eq!(decide(&policy, command), Ok(()), "{command}");
+    }
+}
