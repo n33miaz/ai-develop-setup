@@ -213,6 +213,14 @@ o registra; sem papel configurado, nenhuma sessão é conferida.
   [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026. A
   recusa chegou ao agente numa sessão real da versão 2.1.358; o aviso (`warn`) ainda não
   foi exercitado.
+- **Tempo por chamada.** Medido em 01/01/2027, do início ao fim do processo, com o binário
+  de release e uma chamada permitida, sem registro de eventos: mediana de 43,0 a 44,1 ms,
+  percentil 95 de 302 a 309 ms e máximo de 890 a 3141 ms, em três medições seguidas de 200
+  execuções. Notebook x86-64 de 16 threads e 20 GB de memória, com SSD e Windows 11, em uso
+  por outros processos (CPU em 63% logo depois); a medição não separa o efeito dessa carga.
+  Uma negação com registro não foi medida. Para repetir:
+  `cargo build --release -p ads-adapter-claude --bin ads-role-hook -j 2` e
+  `python tools/role_hook_timing.py --hook <binário> --runs 200`.
 
 ### Abertura com papel
 
