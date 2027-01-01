@@ -720,3 +720,41 @@ fn cmd_runs_a_quoted_program() {
         Some(Rule::DirectMerge),
     );
 }
+
+/// Every line, block and stdin body that reaches cmd may start with a quoted program.
+#[test]
+fn cmd_runs_a_quoted_program_in_any_position() {
+    for dialect in [Dialect::Powershell, Dialect::Posix] {
+        for_every_role(
+            &[
+                "cmd /c 'if 1==1 (\"gh\" pr merge 1)'",
+                "cmd /c 'for %i in (1) do @(\"gh\" pr merge 1)'",
+                "cmd /c ';\"gh\" pr merge 1'",
+            ],
+            dialect,
+            Some(Rule::DirectMerge),
+        );
+        for_every_role(
+            &["cmd /c 'if 1==2 (echo no) else (\"commit-as-agent.sh\")'"],
+            dialect,
+            Some(Rule::AgentIdentity),
+        );
+    }
+    for_every_role(
+        &[
+            "cmd <<'EOF'\n\"gh\" pr merge 1\nEOF",
+            "cmd <<'EOF'\necho x\n\"gh\" pr merge 1\nEOF",
+        ],
+        Dialect::Posix,
+        Some(Rule::DirectMerge),
+    );
+    for_every_role(
+        &[
+            "@'\necho x\n\"gh\" pr merge 1\n'@ | cmd",
+            "'\"gh\" pr merge 1' | cmd",
+            "cmd /c 'echo x\n\"gh\" pr merge 1'",
+        ],
+        Dialect::Powershell,
+        Some(Rule::DirectMerge),
+    );
+}

@@ -92,7 +92,7 @@ impl Lexer {
     fn string_token(&mut self, read: fn(&mut Self)) {
         let starts = self.word.is_none();
         let first = starts && self.words.is_empty();
-        self.text |= first && !(self.called || self.after_group || self.skip_word);
+        self.text |= first && !(self.cmd || self.called || self.after_group || self.skip_word);
         read(self);
         if starts {
             self.end_word();
@@ -243,7 +243,7 @@ impl Lexer {
                     self.called = c != ';';
                     self.pos += 1;
                 }
-                '#' if self.token_start() => {
+                '#' if !self.cmd && self.token_start() => {
                     self.end_word();
                     self.skip_line();
                 }

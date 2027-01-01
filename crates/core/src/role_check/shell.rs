@@ -59,6 +59,14 @@ pub fn parse(input: &str, dialect: Dialect, depth: u32) -> Script {
     Lexer::new(input.chars().collect(), 0, dialect, depth, 0).read()
 }
 
+/// Split text that `cmd` runs, with the PowerShell rules except that a string never stands alone
+/// and `#` starts no comment.
+pub fn parse_cmd(input: &str, depth: u32) -> Script {
+    let mut lexer = Lexer::new(input.chars().collect(), 0, Dialect::Powershell, depth, 0);
+    lexer.cmd = true;
+    lexer.read()
+}
+
 /// Deepest nesting of substitutions, quotes and expansions that is still scanned.
 const NEST_LIMIT: u32 = 32;
 
@@ -66,6 +74,8 @@ struct Lexer {
     src: Rc<[char]>,
     pos: usize,
     dialect: Dialect,
+    /// The PowerShell reader is reading text that `cmd` runs.
+    cmd: bool,
     depth: u32,
     out: Script,
     words: Vec<String>,
@@ -126,6 +136,7 @@ impl Lexer {
             src,
             pos,
             dialect,
+            cmd: false,
             depth,
             out: Script::default(),
             words: Vec::new(),
@@ -320,6 +331,7 @@ impl Lexer {
             return (String::new(), false);
         }
         let mut sub = Lexer::new(Rc::clone(&self.src), start, self.dialect, 0, self.nest + 1);
+        sub.cmd = self.cmd;
         sub.stop_at_close = true;
         sub.scan = true;
         if self.dialect == Dialect::Posix {
@@ -365,6 +377,7 @@ impl Lexer {
         }
         let src = body.chars().collect();
         let mut inner = Lexer::new(src, 0, self.dialect, self.depth - 1, 0);
+        inner.cmd = self.cmd;
         inner.called = self.called && self.words.is_empty();
         self.out.absorb(inner.read());
     }
@@ -382,6 +395,7 @@ impl Lexer {
             self.depth,
             self.nest + 1,
         );
+        inner.cmd = self.cmd;
         inner.scan = self.scan;
         match self.dialect {
             Dialect::Posix => inner.scan_posix(),
