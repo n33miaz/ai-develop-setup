@@ -18,6 +18,7 @@ pub struct Integration {
     pub id: String,
     pub name: String,
     pub license: String,
+    /// One exact version, or empty while none is pinned.
     pub pinned_version: String,
     pub claude_only: bool,
     pub status_line_group: bool,
@@ -46,6 +47,12 @@ impl Registry {
         for item in &registry.integration {
             if item.id.is_empty() || !seen.insert(item.id.as_str()) {
                 return Err(format!("empty or duplicate integration id: {:?}", item.id));
+            }
+            if !item.pinned_version.is_empty() && !is_exact_version(&item.pinned_version) {
+                return Err(format!(
+                    "pinned_version of {:?} is not one exact version (MAJOR.MINOR.PATCH): {:?}",
+                    item.id, item.pinned_version
+                ));
             }
             if item.remote_data.trim().is_empty() {
                 return Err(format!(
@@ -84,6 +91,26 @@ impl Registry {
     pub fn get(&self, id: &str) -> Option<&Integration> {
         self.integration.iter().find(|i| i.id == id)
     }
+}
+
+/// `MAJOR.MINOR.PATCH` with an optional `-prerelease`; ranges, tags and `latest` would let
+/// the installed version drift away from the scanned one.
+fn is_exact_version(text: &str) -> bool {
+    let (numbers, prerelease) = match text.split_once('-') {
+        Some((numbers, prerelease)) => (numbers, Some(prerelease)),
+        None => (text, None),
+    };
+    let is_number = |part: &str| {
+        !part.is_empty()
+            && part.bytes().all(|b| b.is_ascii_digit())
+            && (part == "0" || !part.starts_with('0'))
+    };
+    let is_label = |part: &str| {
+        !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    };
+    numbers.split('.').count() == 3
+        && numbers.split('.').all(is_number)
+        && prerelease.is_none_or(|labels| labels.split('.').all(is_label))
 }
 
 /// Result of the third-party scan, supplied by the caller.
@@ -160,8 +187,10 @@ pub enum Decision {
         disclosures: Vec<String>,
     },
     /// Allowed; the user accepted these `disclosures`. The caller sets `env` on every
-    /// process of the tool while it stays enabled, and writes it to no file.
+    /// process of the tool while it stays enabled, and writes it to no file. It keeps
+    /// `version`, the only one approved, for [`approval_is_current`].
     Enable {
+        version: String,
         disclosures: Vec<String>,
         env: BTreeMap<String, String>,
     },
@@ -256,9 +285,21 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
         return Decision::NeedsAcknowledgement { disclosures };
     }
     Decision::Enable {
+        version: item.pinned_version.clone(),
         disclosures,
         env: item.telemetry_off_env.clone(),
     }
+}
+
+/// Whether an integration enabled at `approved_version` may keep running.
+///
+/// `false` once the catalog pins another version, none, or drops the entry: the caller stops
+/// using the tool until [`decide`] allows the new version.
+pub fn approval_is_current(registry: &Registry, id: &str, approved_version: &str) -> bool {
+    !approved_version.is_empty()
+        && registry
+            .get(id)
+            .is_some_and(|item| item.pinned_version == approved_version)
 }
 
 const STATUS_LINE_KEY: &[&str] = &["statusLine"];
@@ -274,8 +315,9 @@ pub enum StatusLineEnable {
     /// `document` is `None` when it already held the value: the caller did not write it
     /// and must not remove it later.
     Enable {
+        /// Same meaning as in [`Decision::Enable`], like `env`.
+        version: String,
         disclosures: Vec<String>,
-        /// Same meaning as in [`Decision::Enable`].
         env: BTreeMap<String, String>,
         document: Option<String>,
     },
@@ -312,7 +354,12 @@ pub fn enable_status_line(
         Decision::NeedsAcknowledgement { disclosures } => {
             StatusLineEnable::NeedsAcknowledgement { disclosures }
         }
-        Decision::Enable { disclosures, env } => StatusLineEnable::Enable {
+        Decision::Enable {
+            version,
+            disclosures,
+            env,
+        } => StatusLineEnable::Enable {
+            version,
             disclosures,
             env,
             document: changed,
@@ -438,6 +485,7 @@ maintenance_notice = ""
         assert_eq!(
             accept(&reg(), &req("a", "1.0.0")),
             Decision::Enable {
+                version: "1.0.0".into(),
                 disclosures: vec!["sends queries".into(), "set A_OFF=1".into()],
                 env: BTreeMap::new()
             }
@@ -510,6 +558,7 @@ maintenance_notice = ""
         assert_eq!(
             accept(&reg(), &req("s1", "2.0.0")),
             Decision::Enable {
+                version: "2.0.0".into(),
                 disclosures: vec!["none to disable".into()],
                 env: BTreeMap::new()
             }
