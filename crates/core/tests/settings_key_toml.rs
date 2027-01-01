@@ -123,3 +123,13 @@ fn requests_that_could_write_more_than_one_key_are_refused() {
         assert_eq!(add_key("", path, value), Err(KeyError::InvalidRequest));
     }
 }
+
+#[test]
+fn undo_keeps_a_table_header_whose_comment_mentions_the_key() {
+    let kept = "[tui] # status_line\r\n# keep this note\r\n";
+    let document = format!("{kept}status_line = {ITEMS}\r\n");
+    assert_eq!(
+        remove_key(&document, PATH, ITEMS),
+        Ok(Some(kept.to_owned()))
+    );
+}

@@ -37,7 +37,7 @@ impl AgentSettings {
             return Err(Error::NotOneStretch);
         };
         self.files.check_size(after.as_bytes())?;
-        if change == Change::Enable {
+        if change != Change::Unchanged {
             self.check_copy_paths(file)?;
         }
         Ok(Plan {
@@ -68,7 +68,9 @@ fn inserted(short: &str, long: &str) -> Option<String> {
     // `{"a"` may have gained `new": 1, "` or `"new": 1, `: go back to where a member or line starts.
     while let Some(last) = long[..start].chars().next_back() {
         let lead = long[..start].trim_end_matches([' ', '\t']);
-        if lead.ends_with(['{', ',', '\n']) || !long[start..start + size].ends_with(last) {
+        let stretch = &long[start..start + size];
+        if stretch.starts_with(',') || lead.ends_with(['{', ',', '\n']) || !stretch.ends_with(last)
+        {
             break;
         }
         start -= last.len_utf8();

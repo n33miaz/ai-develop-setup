@@ -203,3 +203,44 @@ fn a_toml_key_is_written_and_undone_the_same_way() {
     apply(&undo.unwrap());
     assert_eq!(read(&file), text);
 }
+
+#[test]
+fn the_preview_of_a_removal_shows_the_whole_member() {
+    let sandbox = Sandbox::new("key-preview");
+    let file = settings(&sandbox, r#"{"a":1,"b":1}"#);
+
+    let plan = adapter().plan_key(&file, |text| remove_key(text, &["b"], "1"));
+    let plan = plan.unwrap();
+
+    assert_eq!((plan.added(), plan.removed()), ("", r#","b":1"#));
+}
+
+#[test]
+fn a_removal_whose_copy_path_would_be_too_long_is_refused() {
+    let sandbox = Sandbox::new("key-long-path");
+    let mut folder = sandbox.dir("session");
+    // The file fits in the 4096 characters of a path, the path of its copy does not.
+    let target = 4090 - "/settings.json".len();
+    loop {
+        let left = target - folder.to_str().unwrap().len();
+        if left == 0 {
+            break;
+        }
+        // One character goes to the separator; no name is left without one.
+        let name = if left > 202 { 200 } else { left - 1 };
+        folder.push("a".repeat(name));
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("settings.json");
+    assert_eq!(file.to_str().unwrap().len(), 4090);
+    let text = format!("{{{MEMBER} \"a\": 1}}");
+    fs::write(&file, &text).unwrap();
+
+    let result = plan_remove(&file);
+
+    assert!(
+        matches!(result, Err(Error::File(FileError::BadPath))),
+        "{result:?}"
+    );
+    assert_untouched(&file, &text);
+}

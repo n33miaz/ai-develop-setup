@@ -339,9 +339,7 @@ impl AgentSettings {
         }
         self.files.check_size(&plan.after)?;
         instructions::check_day(day)?;
-        if plan.change == Change::Enable {
-            self.check_copy_paths(&plan.file)?;
-        }
+        self.check_copy_paths(&plan.file)?;
         let folder = instructions::open_folder(&self.check(&plan.file)?)?;
         let (file, backup) = self.files.open_to_rewrite(
             &folder,

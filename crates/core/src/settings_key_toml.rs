@@ -73,7 +73,8 @@ pub fn remove_key(
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
     let leaf = path[path.len() - 1];
     for (start, line) in lines.iter().enumerate() {
-        if line.trim_start().starts_with('#') || !line.contains(leaf) {
+        // A header or a comment is never part of the assignment, even if it names the key.
+        if line.trim_start().starts_with(['#', '[']) || !line.contains(leaf) {
             continue;
         }
         // A tool may have rewritten the value over several lines.
