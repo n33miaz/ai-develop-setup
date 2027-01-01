@@ -50,7 +50,7 @@ export function GraphCanvas({
     let viewport = DEFAULT_VIEWPORT
     // Where the user zoomed or panned to; null keeps the whole graph in view.
     let camera: GraphViewport | null = null
-    let dragFrom: Point | null = null
+    let drag: { id: number; from: Point } | null = null
     let frame = 0
     let highlight: NonNullable<GraphScene['highlight']> | null = null
 
@@ -112,23 +112,25 @@ export function GraphCanvas({
     }
     const move = (event: PointerEvent) => {
       const at = locate(event)
-      if (!dragFrom) {
+      if (!drag) {
         point(at)
         return
       }
-      camera = panViewport(camera ?? viewport, at.x - dragFrom.x, at.y - dragFrom.y)
-      dragFrom = at
+      if (event.pointerId !== drag.id) return
+      camera = panViewport(camera ?? viewport, at.x - drag.from.x, at.y - drag.from.y)
+      drag.from = at
       pointer = at
       repaint()
     }
     const press = (event: PointerEvent) => {
       // A touch drag keeps scrolling the page.
       if (event.button !== 0 || event.pointerType === 'touch') return
+      if (drag && drag.id !== event.pointerId) return
       canvas.setPointerCapture(event.pointerId)
-      dragFrom = locate(event)
+      drag = { id: event.pointerId, from: locate(event) }
     }
-    const release = () => {
-      dragFrom = null
+    const release = (event: PointerEvent) => {
+      if (event.pointerId === drag?.id) drag = null
     }
     const wheel = (event: WheelEvent) => {
       if (event.deltaY === 0) return
@@ -137,11 +139,13 @@ export function GraphCanvas({
       const next = zoomViewportAt(from, factor, locate(event))
       const whole = factor < 1 && next.scale <= fit().scale
       const target = whole ? null : next === from ? camera : next
-      // With the whole graph in view and nothing to zoom, the wheel scrolls the page, except with
-      // Ctrl, which would make the browser zoom it.
-      if (camera || target || event.ctrlKey) event.preventDefault()
+      // With nothing to zoom, at either end, the wheel scrolls the page, except with Ctrl, which
+      // would make the browser zoom it.
+      if (target !== camera || event.ctrlKey) event.preventDefault()
       if (target === camera) return
       camera = target
+      // The next event can arrive before the repaint and must start from this view.
+      viewport = camera ?? fit()
       repaint()
     }
     const leave = () => {

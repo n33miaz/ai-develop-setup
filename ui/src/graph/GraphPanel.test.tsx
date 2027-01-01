@@ -185,6 +185,63 @@ describe('GraphPanel', () => {
       expect(frames.queue.size).toBe(0)
     })
 
+    it('lets the page scroll once zooming reaches the largest scale', async () => {
+      const { frames, canvas } = await settled()
+      for (let i = 0; i < 30; i++) fireEvent.wheel(canvas, { deltaY: -100 })
+      frames.run(1)
+
+      expect(fireEvent.wheel(canvas, { deltaY: -100 })).toBe(true)
+      expect(frames.queue.size).toBe(0)
+      expect(fireEvent.wheel(canvas, { deltaY: -100, ctrlKey: true })).toBe(false)
+    })
+
+    it('keeps the whole graph when zooming out again before the next frame', async () => {
+      const { frames, canvas, drawn } = await settled()
+      const before = drawn()
+      fireEvent.wheel(canvas, { deltaY: -50 })
+      frames.run(1)
+
+      fireEvent.wheel(canvas, { deltaY: 100 })
+      fireEvent.wheel(canvas, { deltaY: 10 })
+      frames.run(1)
+      expect(drawn()).toEqual(before)
+    })
+
+    it('pans from the whole graph when dragged before the next frame', async () => {
+      const { frames, canvas, drawn } = await settled()
+      const before = drawn()
+      fireEvent.wheel(canvas, { clientX: 0, clientY: 0, deltaY: -50 })
+      frames.run(1)
+
+      fireEvent.wheel(canvas, { clientX: 0, clientY: 0, deltaY: 100 })
+      fireEvent.pointerDown(canvas, { button: 0, clientX: 10, clientY: 10 })
+      fireEvent.pointerMove(canvas, { clientX: 20, clientY: 10 })
+      frames.run(1)
+      drawn().forEach(({ x, y }, index) => {
+        expect(x).toBeCloseTo((before[index]?.x ?? 0) + 10)
+        expect(y).toBeCloseTo(before[index]?.y ?? 0)
+      })
+    })
+
+    it.each(['pointerUp', 'pointerCancel'] as const)(
+      'ties a drag to its pointer when another one ends with %s',
+      async (end) => {
+        const { frames, canvas, drawn } = await settled()
+        const before = drawn()
+        fireEvent.pointerDown(canvas, { pointerId: 1, button: 0, clientX: 10, clientY: 10 })
+
+        fireEvent.pointerDown(canvas, { pointerId: 2, button: 0, clientX: 90, clientY: 90 })
+        fireEvent.pointerMove(canvas, { pointerId: 2, clientX: 100, clientY: 100 })
+        expect(frames.queue.size).toBe(0)
+        fireEvent[end](canvas, { pointerId: 2 })
+
+        fireEvent.pointerMove(canvas, { pointerId: 1, clientX: 20, clientY: 10 })
+        frames.run(1)
+        expect(drawn()[0]?.x).toBeCloseTo((before[0]?.x ?? 0) + 10)
+        expect(drawn()[0]?.y).toBeCloseTo(before[0]?.y ?? 0)
+      },
+    )
+
     it('pans with a drag, once per frame, until the button is released', async () => {
       const { frames, context, canvas, drawn } = await settled()
       const before = drawn()
