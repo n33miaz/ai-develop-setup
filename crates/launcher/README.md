@@ -462,7 +462,7 @@ remover) e imprime um relatório JSON com `id`, `status`, `target` e, quando nec
 o status é `removed`, `already_absent`, `preserved` ou `blocked`.
 
 - `install_package`: remove versões e ponteiro pelo mesmo caminho verificado de `uninstall` de
-  `install.rs` (recibos conferidos, sem seguir links). Fora do Windows essa remoção ainda não está
+  `install/uninstall_plan.rs` (recibos conferidos, sem seguir links). Fora do Windows essa remoção ainda não está
   disponível e o item sai `blocked`.
 - `shortcut:<local>:<nome>.lnk`: remove o atalho do menu Iniciar ou da área de trabalho pelo caminho
   literal (`APPDATA` e `USERPROFILE` absolutos), só quando o arquivo é comum, sem link, e bate com o
