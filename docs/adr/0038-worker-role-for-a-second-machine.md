@@ -4,7 +4,7 @@ Status: proposta. Complementa a [ADR 0023](0023-remote-session-encryption.md) co
 
 ## Contexto
 
-Quem tem dois computadores só usa um deles para as tarefas da fila. O segundo pode executar tarefas com as próprias ferramentas e contas, mas isso é uma permissão nova: até aqui, um aparelho remoto só observa e conduz sessões, ou para a fila. Esta ADR fixa o contrato entre as duas máquinas. Nada dela está implementado: faltam o relé publicado, a ligação do transporte no daemon, a inscrição de aparelhos e o executor da fila.
+Quem tem dois computadores só usa um deles para as tarefas da fila. O segundo pode executar tarefas com as próprias ferramentas e contas, mas isso é uma permissão nova: até aqui, um aparelho remoto só observa e conduz sessões, ou para a fila. Esta ADR fixa o contrato entre as duas máquinas. O que já existe está em [Consequências](#consequências); nenhum processo inscreve um trabalhador nem concede tarefa ainda. Faltam o relé publicado, a ligação do transporte no daemon, o pareamento e o cliente do trabalhador, e nenhuma tarefa roda fora da máquina principal.
 
 "Principal" é a máquina que guarda a fila e o log. "Trabalhador" é a segunda máquina, do mesmo dono.
 
@@ -19,6 +19,8 @@ O trabalhador puxa; o principal nunca abre conexão nem executa nada nele. São 
 | `urn:ads:command:worker.claim:1` | Pede no máximo uma tarefa de uma fila, dizendo os apelidos e as ferramentas que atende. |
 | `urn:ads:command:worker.claim.response:1` | Traz uma concessão com prazo, ou `null`. |
 | `urn:ads:command:worker.result:1` | Encerra a concessão com sucesso ou falha. A resposta é `command.response:2`. |
+
+A inscrição e a revogação não são comandos entre as máquinas: são fatos que o principal grava no próprio log, `urn:ads:event:worker.enrolled:1` e `urn:ads:event:worker.revoked:1`. O Schema só aceita neles o canal `local_ui` e um aparelho como autor.
 
 ### 2. Autenticação
 
@@ -36,6 +38,8 @@ O trabalhador puxa; o principal nunca abre conexão nem executa nada nele. São 
 - O núcleo escolhe a tarefa. O trabalhador só lê a tarefa concedida: texto, apelido, ferramenta e commit de partida.
 - Só há concessão com a fila ligada, a tarefa em `queued`, tentativa disponível e ferramenta registrada.
 - **Limite por executor.** A regra de uma tarefa em `running` por vez na fila vale para o executor do principal e conta só as tarefas locais. Concessão viva não o impede de iniciar a próxima, e tarefa local em `running` não impede uma concessão; as concessões contam só no limite do trabalhador (item 6). Assim as duas máquinas dividem a mesma fila. Quem precisa das tarefas de uma fila uma após a outra não a inclui na inscrição.
+- **Registro.** O stream `worker/registry`, um só por principal e para todos os donos, guarda inscrições e revogações. O `seq` dele impede que duas gravações simultâneas inscrevam o mesmo aparelho ou a mesma chave. O autor é um aparelho do dono, nunca um trabalhador. Um aparelho de onde o dono já age não vira trabalhador.
+- **Revogação definitiva.** O identificador e a chave de um aparelho revogado não voltam a ser inscritos, nem por outro dono. O log é só-anexo, então a chave pública dele continua lá, cifrada como todo `data`. Para este papel, o "apaga a chave pública" da ADR 0023 significa que o núcleo deixa de entregá-la para conferir assinatura.
 - Revogar o aparelho encerra na hora as concessões dele e recusa o pedido seguinte.
 
 ### 4. Concessão, repetição e queda
@@ -98,18 +102,18 @@ As chaves entram em `defaults/` com a implementação. Assinatura, papel único 
 
 ## Consequências
 
-Cada item abaixo é uma entrega própria, com issue própria:
+Cada item abaixo é uma entrega própria. O que já existe está dito no item:
 
-1. Inscrição com papel, filas, apelidos e ferramentas, e revogação, no principal.
+1. Inscrição com papel, filas, apelidos e ferramentas, e revogação, no principal. **Em parte:** há os dois eventos, as regras (`ads_core::worker_enrollment`) e a gravação no log ancorado (`EventLog::read_workers`). Faltam o pareamento, o comando local e a tela que os gravam.
 2. Eventos da concessão e do vencimento, e versão nova da mudança de estado com os motivos correspondentes. `queue.task_state_changed:2` não os exprime.
-3. Códigos de recusa do canal remoto. O catálogo da API local não serve, porque ela recusa origem remota.
+3. Códigos de recusa do canal remoto. **Feito:** `urn:ads:command:worker.refusal:1`. O catálogo da API local não serve, porque ela recusa origem remota.
 4. Serialização canônica do comando para a assinatura, em aberto na ADR 0023.
-5. Separação entre tarefa local e concedida, antes de haver concessão: hoje o código supõe que toda tarefa em `running` tem sessão no principal. `next_dispatchable_task` passa a ignorar as concedidas no limite do executor. `recover_running` deixa de conferi-las no host, que não as conhece e as levaria a `failed` no reinício. `queue.get` mostra em `running_session_id` só a sessão da tarefa local, e uma versão nova da resposta lista as concessões vivas.
-6. Atendimento dos dois comandos no núcleo e o cliente do trabalhador.
+5. Separação entre tarefa local e concedida, antes de haver concessão: sem ela, o código supõe que toda tarefa em `running` tem sessão no principal. **Em parte:** `next_dispatchable_task` já ignora as concedidas no limite do executor, e `recover_running` não as confere no host depois de um reinício, que não as conhece e as levaria a `failed`. Falta a resposta de `queue.get`: `running_session_id` só com a sessão da tarefa local, e uma versão nova que liste as concessões vivas.
+6. Atendimento dos dois comandos no núcleo e o cliente do trabalhador. **Em parte:** o núcleo decide o pedido, o resultado e a conferência do ramo (`ads_core::worker`), sem quem o chame. Faltam a ligação no daemon e o cliente.
 7. Teste de ponta a ponta com duas máquinas: tarefa local e concessão ao mesmo tempo na mesma fila, `queue.get` e reinício do principal com concessão viva, queda no meio da tarefa, resposta perdida, resultado tardio, revogação e dois donos isolados.
 
 O Schema confere a forma. Assinatura, contador, dono, prazo e estado da concessão dependem de dados de fora do documento e são testes das entregas acima.
 
 ## Condição de reversão
 
-Os contratos são aditivos e não têm consumidor: aposentá-los não invalida evento gravado. Rever o desenho se a medição mostrar que mais de 5% das concessões vencem com o trabalhador ainda ativo (falta renovação) ou se o ramo no remoto não servir a repositórios em uso (falta transferência de patch).
+Os contratos são aditivos e nenhum processo os produz ainda: aposentá-los agora não invalida evento gravado. Rever o desenho se a medição mostrar que mais de 5% das concessões vencem com o trabalhador ainda ativo (falta renovação) ou se o ramo no remoto não servir a repositórios em uso (falta transferência de patch).

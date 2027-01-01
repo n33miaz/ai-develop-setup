@@ -2,7 +2,7 @@
 # Valores da máquina principal. Só decide; nenhum transporte usa isto ainda.
 
 # false recusa todo pedido e todo resultado de trabalhador, inclusive o de uma
-# concessão ainda no prazo.
+# concessão ainda no prazo. Não impede inscrever nem revogar um trabalhador.
 enabled = false
 
 # Duração de uma concessão, em segundos, contada da gravação dela na máquina

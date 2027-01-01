@@ -1,0 +1,138 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:ads:event:worker.enrolled:1",
+  "title": "Trabalhador inscrito",
+  "description": "O dono inscreveu, na máquina principal, um segundo computador com o papel de trabalhador. Registra a chave pública de assinatura e tudo o que o aparelho pode receber; o que não está aqui é negado.",
+  "allOf": [
+    {
+      "$ref": "urn:ads:event:envelope:1"
+    },
+    {
+      "type": "object",
+      "required": [
+        "type",
+        "stream",
+        "data",
+        "actor"
+      ],
+      "properties": {
+        "type": {
+          "const": "urn:ads:event:worker.enrolled:1"
+        },
+        "stream": {
+          "const": "worker/registry"
+        },
+        "data": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "device_id",
+            "owner_id",
+            "via",
+            "signing_key",
+            "queues",
+            "workspace_aliases",
+            "tools",
+            "max_leases"
+          ],
+          "properties": {
+            "device_id": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "owner_id": {
+              "$ref": "urn:ads:common:id:1"
+            },
+            "via": {
+              "const": "local_ui"
+            },
+            "signing_key": {
+              "description": "Chave pública Ed25519 do aparelho: 32 bytes em base64, na única forma canônica.",
+              "type": "string",
+              "pattern": "^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$"
+            },
+            "queues": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "urn:ads:common:id:1"
+              }
+            },
+            "workspace_aliases": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 64,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "urn:ads:common:workdir-alias:1"
+              }
+            },
+            "tools": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 16,
+              "uniqueItems": true,
+              "items": {
+                "$ref": "urn:ads:common:id:1"
+              }
+            },
+            "max_leases": {
+              "description": "Concessões vivas ao mesmo tempo; null usa o valor da política da máquina principal.",
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 64
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          }
+        },
+        "actor": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "kind": {
+              "const": "device"
+            }
+          }
+        }
+      }
+    }
+  ],
+  "examples": [
+    {
+      "id": "01ARZ3NDEKTSV4RRFFQ69G5FAB",
+      "type": "urn:ads:event:worker.enrolled:1",
+      "ts": "2030-01-02T03:04:05Z",
+      "stream": "worker/registry",
+      "seq": 1,
+      "actor": {
+        "kind": "device",
+        "id": "device-01"
+      },
+      "cause": null,
+      "data_class": "internal",
+      "data": {
+        "device_id": "device-worker",
+        "owner_id": "owner-01",
+        "via": "local_ui",
+        "signing_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        "queues": [
+          "queue-01"
+        ],
+        "workspace_aliases": [
+          "docs"
+        ],
+        "tools": [
+          "tool-a"
+        ],
+        "max_leases": null
+      }
+    }
+  ]
+}

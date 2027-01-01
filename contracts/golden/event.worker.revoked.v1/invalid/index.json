@@ -1,0 +1,27 @@
+{
+  "01-remote-channel.json": {
+    "rule": "Só a interface local da máquina principal registra este evento.",
+    "keyword": "const",
+    "instancePath": "/data/via"
+  },
+  "02-daemon-actor.json": {
+    "rule": "O autor é um aparelho do dono, nunca o daemon nem um agente.",
+    "keyword": "const",
+    "instancePath": "/actor/kind"
+  },
+  "03-other-stream.json": {
+    "rule": "Há um só registro de trabalhadores por máquina principal.",
+    "keyword": "const",
+    "instancePath": "/stream"
+  },
+  "04-extra-data.json": {
+    "rule": "Os dados do evento são fechados.",
+    "keyword": "additionalProperties",
+    "instancePath": "/data"
+  },
+  "05-missing-device.json": {
+    "rule": "A revogação nomeia o aparelho.",
+    "keyword": "required",
+    "instancePath": "/data"
+  }
+}

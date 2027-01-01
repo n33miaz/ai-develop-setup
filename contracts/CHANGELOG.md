@@ -2,6 +2,10 @@
 
 Formato: uma seção por data. Contrato novo, campo opcional acrescentado, versão nova de uma URN e contrato aposentado entram aqui. As regras de versão estão no [README](README.md).
 
+## 2027-01-01
+
+- Contratos novos `event.worker.enrolled:1` e `event.worker.revoked:1`: a inscrição de um segundo computador como trabalhador, com a chave pública e o que ele pode receber, e a revogação dele. Só pela interface local, no stream único `worker/registry`.
+
 ## 2026-12-30
 
 - Contrato novo `command.worker.refusal:1`: códigos fechados de recusa remota para `worker.claim:1` e `worker.result:1`, sem texto livre nem dados de identidade, fila ou caminho.

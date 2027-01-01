@@ -41,6 +41,7 @@ mod timestamp;
 pub mod tool_launch;
 pub mod vault;
 pub mod worker;
+pub mod worker_enrollment;
 
 #[cfg(test)]
 mod test_timestamp;

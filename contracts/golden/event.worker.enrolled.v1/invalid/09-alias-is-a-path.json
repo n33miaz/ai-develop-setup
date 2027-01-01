@@ -1,0 +1,29 @@
+{
+  "id": "01ARZ3NDEKTSV4RRFFQ69G5FAB",
+  "type": "urn:ads:event:worker.enrolled:1",
+  "ts": "2030-01-02T03:04:05Z",
+  "stream": "worker/registry",
+  "seq": 1,
+  "actor": {
+    "kind": "device",
+    "id": "device-01"
+  },
+  "cause": null,
+  "data_class": "internal",
+  "data": {
+    "device_id": "device-worker",
+    "owner_id": "owner-01",
+    "via": "local_ui",
+    "signing_key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    "queues": [
+      "queue-01"
+    ],
+    "workspace_aliases": [
+      "/work/docs"
+    ],
+    "tools": [
+      "tool-a"
+    ],
+    "max_leases": null
+  }
+}
