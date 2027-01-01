@@ -107,11 +107,16 @@ pub(crate) fn run_command(
     let dir = journal::open(&root)
         .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
     // Held until the end: the journal that is removed is the one that was read here.
-    let (journal, completed, launchers) = read_journal(&dir, &config.apply_journal_file)
+    let Recorded {
+        journal,
+        completed,
+        shortcuts: created,
+        launchers,
+    } = read_journal(&dir, &config.apply_journal_file)
         .map_err(|error| format!("installation journal cannot be trusted: {error}"))?;
     let control = ControlFiles::defaults()?;
     let folders = crate::plan::user_folders(root.clone(), env.app_data, env.user_profile);
-    let shortcuts = remove_shortcuts(&config, &dir, folders.as_ref(), &completed);
+    let shortcuts = remove_shortcuts(&config, &dir, folders.as_ref(), &created);
     drop(dir);
     let mut report = apply_steps(&config, &root, &completed, shortcuts)?;
     if completed.iter().any(|step| step == PACKAGE_STEP) {
@@ -141,17 +146,28 @@ pub(crate) fn run_command(
     Ok(report)
 }
 
-/// The journal, still open, the steps it completed and the launchers it recorded.
-fn read_journal(
-    dir: &ControlDir,
-    file: &str,
-) -> io::Result<(Option<fs::File>, Vec<String>, Vec<String>)> {
+/// What the journal, still open, records.
+#[derive(Default)]
+struct Recorded {
+    journal: Option<fs::File>,
+    completed: Vec<String>,
+    /// Also holds the shortcuts whose creation was announced or undone by a later failure.
+    shortcuts: Vec<String>,
+    launchers: Vec<String>,
+}
+
+fn read_journal(dir: &ControlDir, file: &str) -> io::Result<Recorded> {
     let Some(journal) = journal::Journal::read(dir, file)? else {
-        return Ok(Default::default());
+        return Ok(Recorded::default());
     };
-    let completed = journal.completed()?;
-    let launchers = journal.completion_details(LAUNCHER_STEP)?;
-    Ok((Some(journal.file), completed, launchers))
+    Ok(Recorded {
+        completed: journal.completed()?,
+        shortcuts: journal.steps_that_may_have_created(|detail| {
+            crate::shortcuts::announcement(detail).is_some()
+        })?,
+        launchers: journal.completion_details(LAUNCHER_STEP)?,
+        journal: Some(journal.file),
+    })
 }
 
 /// The recorded folders, which are only reported, and the shortcuts already handled.
@@ -309,9 +325,9 @@ fn remove_shortcuts(
     config: &InstallerConfig,
     dir: &ControlDir,
     folders: Option<&UserFolders>,
-    completed: &[String],
+    created: &[String],
 ) -> Vec<Item> {
-    completed
+    created
         .iter()
         .filter_map(|step| step.strip_prefix(SHORTCUT_PREFIX).map(|rest| (step, rest)))
         .map(|(step, rest)| remove_shortcut(config, dir, folders, step, rest))
@@ -372,9 +388,20 @@ fn remove_shortcut_file(
         path,
         target: std::path::PathBuf::new(),
     };
-    match crate::shortcuts::win::remove(&shortcut, dir, &config.apply_journal_file) {
-        Ok(Removal::Removed) => item(step, Status::Removed, &shortcut.path, None),
-        Ok(Removal::Absent) => item(step, Status::AlreadyAbsent, &shortcut.path, None),
+    let file = &config.apply_journal_file;
+    let removed = crate::shortcuts::win::remove(&shortcut, dir, file).and_then(|removal| {
+        let left = crate::shortcuts::win::left_elsewhere(&shortcut, dir, file)?;
+        Ok((removal, left))
+    });
+    match removed {
+        Ok((_, Some(left))) => item(
+            step,
+            Status::Blocked,
+            &left,
+            Some("a shortcut of another profile is still there; uninstall again from it"),
+        ),
+        Ok((Removal::Removed, None)) => item(step, Status::Removed, &shortcut.path, None),
+        Ok((Removal::Absent, None)) => item(step, Status::AlreadyAbsent, &shortcut.path, None),
         Err(error) => item(
             step,
             Status::Blocked,
