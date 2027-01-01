@@ -1592,9 +1592,11 @@ fn prefixes_stay_in_front_of_the_program() {
 #[cfg(unix)]
 mod real_shells {
     use std::fs;
+    use std::io::ErrorKind;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, PathBuf};
     use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
 
@@ -1624,17 +1626,69 @@ mod real_shells {
         fs::read_to_string(&log).is_ok_and(|ran| ran.lines().any(|line| line == "push"))
     }
 
+    /// A folder this call created, so removing it cannot take anyone else's files.
+    fn scratch(name: &str) -> PathBuf {
+        for n in 0.. {
+            let dir = std::env::temp_dir()
+                .join(format!("ads-role-check-{name}-{}-{n}", std::process::id()));
+            match fs::create_dir(&dir) {
+                Ok(()) => return dir,
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("{}: {error}", dir.display()),
+            }
+        }
+        unreachable!()
+    }
+
+    /// A child writes the stub: a write descriptor held here would be inherited by whatever
+    /// another thread spawns, and the stub cannot be executed while one is open.
+    fn write_stub(dir: &Path) -> PathBuf {
+        let stub = dir.join("bin/git");
+        let script = r#"printf '%s\n' '#!/bin/sh' 'echo "$*" >> "$STUB_LOG"' > "$1""#;
+        let written = Command::new("/bin/sh")
+            .args(["-c", script, "sh"])
+            .arg(&stub)
+            .status()
+            .unwrap();
+        assert!(written.success(), "the stub was not written");
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        stub
+    }
+
+    #[test]
+    fn stub_runs_while_other_threads_spawn() {
+        let dir = scratch("spawn");
+        fs::create_dir(dir.join("bin")).unwrap();
+        let done = AtomicBool::new(false);
+        let failure = std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    while !done.load(Ordering::Relaxed) {
+                        let _ = Command::new("true").status();
+                    }
+                });
+            }
+            let failure = (0..200).find_map(|_| {
+                Command::new(write_stub(&dir))
+                    .env("STUB_LOG", dir.join("log"))
+                    .status()
+                    .err()
+            });
+            done.store(true, Ordering::Relaxed);
+            failure
+        });
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(failure.is_none(), "the stub did not start: {failure:?}");
+    }
+
     fn check(shell: &str, args: &[&str], rows: &[&str], dialect: Dialect) {
         let Some(path) = find(shell) else {
             eprintln!("skipped: {shell} is not on this machine");
             return;
         };
-        let dir =
-            std::env::temp_dir().join(format!("ads-role-check-{shell}-{}", std::process::id()));
-        let stub = dir.join("bin/git");
-        fs::create_dir_all(dir.join("bin")).unwrap();
-        fs::write(&stub, "#!/bin/sh\necho \"$*\" >> \"$STUB_LOG\"\n").unwrap();
-        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+        let dir = scratch(shell);
+        fs::create_dir(dir.join("bin")).unwrap();
+        write_stub(&dir);
         let works = runs_push(&path, args, "git push", &dir);
         let mut hidden = Vec::new();
         for input in rows {
