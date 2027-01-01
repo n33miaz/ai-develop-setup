@@ -583,3 +583,54 @@ fn refuses_a_memory_folder_that_overlaps_the_workspace_or_is_a_cli_folder() {
         refused(&export(&args), reason);
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn refuses_to_go_back_out_of_a_regular_file() {
+    let root = scratch("export-dotdot-root");
+    file(&root, "a.md", "text");
+    let folder = scratch("export-dotdot");
+    file(&folder, "plain.txt", "text");
+    for (flag, text) in POLICIES {
+        file(&folder, "policy.toml", text);
+        let path = folder.join("plain.txt/../policy.toml");
+        refused(&export_with(&root, flag, &path), "cannot be resolved");
+    }
+    let output = export_with(&root, "--out", &folder.join("plain.txt/../new"));
+    refused(&output, "cannot be resolved");
+    assert!(!folder.join("new").exists());
+}
+
+/// Windows drops `name\..` from a path before opening it.
+#[test]
+fn judges_the_names_that_dot_dot_takes_out_of_a_path() {
+    let root = scratch("export-removed-root");
+    file(&root, "a.md", "text");
+    let folder = scratch("export-removed");
+    let rules = DEFAULT_SCAN_POLICY.replace(
+        "extra_secret_markers = []",
+        "extra_secret_markers = [\"hush\"]",
+    );
+    file(&folder, "scan.toml", &rules);
+    file(&folder, "graph.toml", DEFAULT_POLICY);
+    let scan = folder.join("scan.toml");
+    let profile = folder.join("profile");
+    for name in ["hush", ".ssh", "auth.json", ".codex", "profile"] {
+        fs::create_dir(folder.join(name)).expect("folder");
+        let through = folder.join(name).join("..");
+        for (flag, file) in [("--graph-policy", "graph.toml"), ("--out", "new.json")] {
+            let path = through.join(file);
+            let output = export(&[
+                root.as_os_str(),
+                "--scan-policy".as_ref(),
+                scan.as_os_str(),
+                "--cli-profile".as_ref(),
+                profile.as_os_str(),
+                flag.as_ref(),
+                path.as_os_str(),
+            ]);
+            refused(&output, " is in ");
+        }
+    }
+    assert!(!folder.join("new.json").exists());
+}
