@@ -63,7 +63,12 @@ A tabela opcional `[api_adapter]` do TOML do daemon aceita as chaves de [default
 - Sessão que não está aberta neste daemon recebe `UnknownSession`.
 - Quem chama garante que o status é daquela sessão: o identificador de sessão no JSON é o da ferramenta, não o do produto.
 
-Só a composição em Rust existe: o executável ainda não a chama. Falta um canal que entregue o status ao daemon e quem gere o documento de estado.
+Depois do aceite, `handoff::persist_handoff` guarda os dois textos da passagem e `handoff::read_opening` os devolve para abrir a sessão que ela criou: o prompt de abertura e o documento de estado que ele manda ler.
+
+- A primeira sessão da cadeia não tem abertura (`None`). Sessão fora da cadeia ou cadeia de outro usuário, mesmo inválida, recebe `UnknownSession`.
+- Texto que falta, de outro tipo, com outro instante de criação ou um prompt cuja instrução de abertura não manda ler o documento é erro. Um prompt com outra redação vale se a única referência entre crases for o documento. Quem chama não abre a sessão em caso de erro.
+
+Só a composição em Rust existe: o executável ainda não a chama. Falta um canal que entregue o status ao daemon, quem gere o documento de estado e quem abra a sessão seguinte.
 
 ## Abrir Claude ou Codex no navegador
 

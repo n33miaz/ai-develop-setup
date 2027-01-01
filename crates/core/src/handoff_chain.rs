@@ -18,6 +18,11 @@ use crate::refusal::{AcceptError, Offer};
 use crate::routing::Route;
 use crate::timestamp::instant_key;
 
+/// Whether two timestamps name the same instant, however their fraction is spelled.
+pub fn same_instant(left: &CommonTimestampV1, right: &CommonTimestampV1) -> bool {
+    instant_key(left.as_str()).is_some_and(|key| instant_key(right.as_str()) == Some(key))
+}
+
 fn next_number(current: u64) -> Option<RecordSessionHandoffV2Number> {
     RecordSessionHandoffV2Number::new(current.checked_add(1)?).ok()
 }

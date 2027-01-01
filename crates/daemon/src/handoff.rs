@@ -9,10 +9,10 @@ use ads_contracts::{
     RecordSessionHandoffV2, RecordSessionHandoffV2Trigger as Trigger,
 };
 use ads_core::handoff::{Consent, Decision, HandoffPolicy};
-use ads_core::handoff_chain::{ChainError, session_position};
+use ads_core::handoff_chain::{ChainError, same_instant, session_position};
 use ads_core::handoff_check::FileAccess;
 use ads_core::handoff_document::HandoffDocument;
-use ads_core::handoff_document::OpeningPrompt;
+use ads_core::handoff_document::{OpeningPrompt, opening_instruction};
 use ads_core::handoff_proposal::{ProposalError, proposed};
 use ads_storage::{
     EventLog as PersistentEventLog, HandoffArtifact, HandoffArtifactKind, StorageError,
@@ -39,9 +39,9 @@ pub fn persist_handoff<E>(
     storage: &mut PersistentEventLog,
     validate: impl FnOnce(&mut Vec<RecordSessionHandoffV2>, RecordSessionHandoffV2) -> Result<(), E>,
 ) -> Result<(), PersistHandoffError<E>> {
-    // The generated prompt quotes the ID in backticks; without them `state-1` matches `state-10`.
-    let reference = format!("`{}`", document.document_id.as_str());
-    if document.document_id != record.state_document_id || !prompt.0.contains(&reference) {
+    if document.document_id != record.state_document_id
+        || !names_document(&prompt.0, &document.document_id)
+    {
         return Err(PersistHandoffError::InvalidArtifacts);
     }
     let mut validated = chain.clone();
@@ -70,6 +70,117 @@ pub fn persist_handoff<E>(
         .map_err(PersistHandoffError::Storage)?;
     *chain = validated;
     Ok(())
+}
+
+/// Citing the ID anywhere is not enough: the instruction itself must name the document. Stored
+/// prompts outlive the current wording, so another one passes when the ID is all it quotes.
+fn names_document(prompt: &str, document_id: &CommonIdV1) -> bool {
+    let mut parts = prompt.split('`');
+    let quoted = parts.nth(1);
+    let only_quote = parts.next().is_some() && parts.next().is_none();
+    prompt.ends_with(&opening_instruction(document_id))
+        || (only_quote && quoted == Some(document_id.as_str()))
+}
+
+/// What a session created by a handoff starts from. It has no `Debug`, so its text stays out of
+/// logs.
+pub struct SessionOpening {
+    /// First message of the session; it tells the session to read the state document.
+    pub prompt: OpeningPrompt,
+    pub state_document_id: CommonIdV1,
+    pub state_document: String,
+}
+
+#[derive(Debug)]
+pub enum OpeningError {
+    Chain(ChainError),
+    /// The chain does not contain the session or belongs to another user.
+    UnknownSession,
+    /// The handoff is in the chain, but one of its texts is not stored for the user.
+    MissingArtifact,
+    /// The stored texts are not the pair the handoff recorded.
+    InvalidArtifacts,
+    Storage(StorageError),
+}
+
+impl fmt::Display for OpeningError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Chain(error) => write!(f, "invalid handoff chain: {error}"),
+            Self::UnknownSession => f.write_str("the session is not in the handoff chain"),
+            Self::MissingArtifact => f.write_str("a text of the handoff is not stored"),
+            Self::InvalidArtifacts => f.write_str("the stored texts do not match the handoff"),
+            Self::Storage(error) => write!(f, "the handoff texts cannot be read: {error}"),
+        }
+    }
+}
+
+impl Error for OpeningError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Chain(error) => Some(error),
+            Self::Storage(error) => Some(error),
+            Self::UnknownSession | Self::MissingArtifact | Self::InvalidArtifacts => None,
+        }
+    }
+}
+
+/// Reads the opening prompt and the state document of the handoff that created `session_id`.
+///
+/// `None` means the first session, which no handoff opened. `user_id` is the authenticated user
+/// asking for the session. The caller must not start the session on an error.
+pub fn read_opening(
+    chain: &[RecordSessionHandoffV2],
+    session_id: &CommonIdV1,
+    user_id: &CommonIdV1,
+    storage: &PersistentEventLog,
+) -> Result<Option<SessionOpening>, OpeningError> {
+    // The first record sets the user of the chain. Checked before the chain is validated, so its
+    // defects are not reported to anyone else.
+    let foreign = chain
+        .first()
+        .is_some_and(|record| &record.consent.user_id != user_id);
+    if foreign {
+        return Err(OpeningError::UnknownSession);
+    }
+    if session_position(chain, session_id)
+        .map_err(OpeningError::Chain)?
+        .is_none()
+    {
+        return Err(OpeningError::UnknownSession);
+    }
+    let Some(record) = chain
+        .iter()
+        .find(|record| &record.target_session_id == session_id)
+    else {
+        return Ok(None);
+    };
+    let read = |artifact_id: &CommonIdV1, kind: HandoffArtifactKind| {
+        let artifact = storage
+            .read_handoff_artifact(artifact_id, user_id)
+            .map_err(OpeningError::Storage)?
+            .ok_or(OpeningError::MissingArtifact)?;
+        if artifact.kind != kind || !same_instant(&artifact.created_at, &record.created_at) {
+            return Err(OpeningError::InvalidArtifacts);
+        }
+        Ok(artifact.body)
+    };
+    let state_document = read(
+        &record.state_document_id,
+        HandoffArtifactKind::StateDocument,
+    )?;
+    let prompt = read(
+        &record.opening_prompt_id,
+        HandoffArtifactKind::OpeningPrompt,
+    )?;
+    if !names_document(&prompt, &record.state_document_id) {
+        return Err(OpeningError::InvalidArtifacts);
+    }
+    Ok(Some(SessionOpening {
+        prompt: OpeningPrompt(prompt),
+        state_document_id: record.state_document_id.clone(),
+        state_document,
+    }))
 }
 
 #[derive(Debug)]
