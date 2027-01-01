@@ -4,6 +4,7 @@
 //! signature, nonce, counter and expiry of the command first, and records what is decided here in
 //! the same log operation, before it answers.
 
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 use ads_contracts::{
@@ -74,11 +75,15 @@ pub enum LeaseEnd {
     },
     /// Ended without a result: the device was revoked or the task left `running` another way.
     Withdrawn,
+    /// Ran out without a result. Once recorded, a clock set back does not revive the lease.
+    Expired,
 }
 
 impl Lease {
     pub fn is_expired(&self, now_secs: u64) -> bool {
-        now_secs.saturating_sub(self.granted_at_secs) >= self.granted.lease_seconds.get().into()
+        self.ended == Some(LeaseEnd::Expired)
+            || now_secs.saturating_sub(self.granted_at_secs)
+                >= self.granted.lease_seconds.get().into()
     }
 
     /// Still holds its task.
@@ -142,6 +147,16 @@ pub enum NextStep {
     Review,
     /// The task goes to `failed`.
     Fail,
+}
+
+/// A lease that is over with no result, for the caller to record.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LeaseEnding {
+    pub lease_id: CommonUlidV1,
+    pub end: LeaseEnd,
+    pub task_id: CommonIdV1,
+    /// Where its task goes, in the same log operation; `None` when the lease no longer holds it.
+    pub task_to: Option<CommonQueueTaskStateV1>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,7 +330,7 @@ pub fn decide_result(
             };
         }
         Some(LeaseEnd::Withdrawn) => return Err(WorkerRefusal::LeaseEnded),
-        None => {}
+        Some(LeaseEnd::Expired) | None => {}
     }
     if state.lease_with_key(signer, key).is_some() {
         return Err(WorkerRefusal::Conflict);
@@ -348,6 +363,57 @@ pub fn decide_result(
         },
         next,
     })
+}
+
+/// The leases of the queue in `state` that are over and not yet recorded as such: past their
+/// duration, of a device that is no longer an enrolled worker of the owner, or whose task left
+/// `running`. Applies with the role disabled and the queue stopped too, so no task stays held.
+///
+/// `leased_task_ids` are the tasks whose current run was handed to a worker
+/// ([`crate::queue::ReplayedQueue`]), so a run of the main machine is never ended here.
+pub fn leases_to_end(
+    state: &MainState<'_>,
+    leased_task_ids: &HashSet<CommonIdV1>,
+) -> Vec<LeaseEnding> {
+    let Some((queue, tasks)) = state.queue else {
+        return Vec::new();
+    };
+    let ending = |(position, lease): (usize, &Lease)| {
+        if lease.ended.is_some() || lease.queue_id != queue.id {
+            return None;
+        }
+        let held = tasks.iter().find(|task| {
+            task.id == lease.task_id
+                && task.state == CommonQueueTaskStateV1::Running
+                && leased_task_ids.contains(&task.id)
+                && !state.is_superseded(position, lease)
+        });
+        let enrolled = state.workers.iter().any(|worker| {
+            worker.device_id == lease.device_id
+                && worker.owner_id == queue.owner_id
+                && !worker.revoked
+        });
+        let end = if lease.is_expired(state.now_secs) {
+            LeaseEnd::Expired
+        } else if !enrolled || held.is_none() {
+            LeaseEnd::Withdrawn
+        } else {
+            return None;
+        };
+        // A task with an inconsistent count cannot fail; cancelling it is what a restart does.
+        let task_to = held.map(|task| {
+            let failed = CommonQueueTaskStateV1::Failed;
+            next_attempt_count(queue, task, failed, None)
+                .map_or(CommonQueueTaskStateV1::Cancelled, |_| failed)
+        });
+        Some(LeaseEnding {
+            lease_id: lease.granted.lease_id.clone(),
+            end,
+            task_id: lease.task_id.clone(),
+            task_to,
+        })
+    };
+    state.leases.iter().enumerate().filter_map(ending).collect()
 }
 
 impl<'a> MainState<'a> {
@@ -426,7 +492,10 @@ fn replay_claim(
     if !same {
         return Err(WorkerRefusal::Conflict);
     }
-    if lease.ended.is_some() {
+    if matches!(
+        lease.ended,
+        Some(LeaseEnd::Result { .. } | LeaseEnd::Withdrawn)
+    ) {
         return Err(WorkerRefusal::LeaseEnded);
     }
     if lease.is_expired(state.now_secs) {
