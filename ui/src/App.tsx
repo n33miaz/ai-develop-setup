@@ -11,32 +11,26 @@ import {
 import { flushSync } from 'react-dom'
 
 import {
-  decodeBase64,
   newCommand,
   newUlid,
-  HarnessListError,
-  SESSION_CLOSE_PENDING,
   SESSION_SETUP_FAILED,
-  useConnectionGeneration,
-  useConnectionState,
   type CommandRequestV1,
   type CoreClient,
   type HarnessListFailure,
-  type EventEnvelopeV1,
   type HarnessCatalog,
 } from './api'
 
 import { INVALID_PARAMS, METHOD_NOT_FOUND } from './api/contracts'
-import { sessionInput } from './api/session'
 import { readOnlyRemoteClient } from './api/remoteReadOnly'
 
 import styles from './App.module.css'
 import { ConnectionStatus } from './components/ConnectionStatus'
-import { Sidebar } from './components/Sidebar/Sidebar'
+import { OfflineNotice } from './components/OfflineNotice'
 import { CommandRefusal, queueApprovals } from './api/queueApprovals'
 import { usageApi } from './api/usage'
 import { QueuePanel } from './components/QueuePanel'
 import { RemoteAccessPanel } from './components/RemoteAccessPanel'
+import { GraphPanel } from './graph/GraphPanel'
 import { ApprovalsPanel } from './components/ApprovalsPanel'
 import panel from './components/Panel.module.css'
 import { ignoreHeldPress } from './components/usePanelRequest'
@@ -44,39 +38,35 @@ import { InboxCounts } from './components/InboxCounts/InboxCounts'
 import { useInboxCounts } from './components/InboxCounts/useInboxCounts'
 import { UsagePanel, type UsageQueryState } from './components/UsagePanel/UsagePanel'
 import { servedUsage } from './components/UsagePanel/served'
-import { eventByteSource, staticByteSource } from './components/Terminal/byteSource'
 import { DEFAULT_LEAVE_KEY } from './components/Terminal/leaveKey'
-import { Terminal } from './components/Terminal/Terminal'
 import { useT, type MessageKey, type Translate } from './i18n'
-import { SESSION_STREAM_PREFIX, SessionReplay } from './model/sessionReplay'
-import {
-  applySessionEvent,
-  sessionsFrom,
-  tasksFrom,
-  type SessionStatus,
-  type SessionView,
-} from './model/views'
+import { sessionsFrom, tasksFrom, type SessionStatus, type SessionView } from './model/views'
 import type { SampleEvents } from './sample/data'
 import { samplePiece } from './sample/piece'
 import type { ThemePreference } from './theme/theme'
 import { useTheme } from './theme/useTheme'
-import type { SessionEvent } from './api'
 import { usePiece } from './pwa/piece'
 import { UpdateNotice } from './pwa/UpdateNotice'
+import { TERMINAL_ID } from './workspace/terminalId'
+import { useCoreConnection } from './workspace/useCoreConnection'
+import { useSessionStreams, type OpeningSession } from './workspace/useSessionStreams'
+import { WorkspaceView } from './workspace/WorkspaceView'
 
 function QueueAndApprovals({
   api,
   catalog,
   readOnly,
+  allowApprovals,
 }: {
   api: ReturnType<typeof queueApprovals>
   catalog: HarnessCatalog | null
   readOnly: boolean
+  allowApprovals: boolean
 }) {
   return (
     <>
       <QueuePanel api={api} catalog={catalog} readOnly={readOnly} />
-      <ApprovalsPanel api={api} readOnly={readOnly} />
+      <ApprovalsPanel api={api} readOnly={readOnly && !allowApprovals} />
     </>
   )
 }
@@ -105,51 +95,6 @@ const SESSION_NOTICE: Record<SessionStatus, MessageKey> = {
   setupFailed: 'session.notice.setupFailed',
 }
 
-/**
- * `endUnconfirmed` aparece como `ended`, com o botão de fechar: a assinatura refeita foi recusada,
- * mas a sessão ainda pode ocupar uma vaga.
- */
-type LocalStatus = SessionStatus | 'endUnconfirmed'
-
-type SessionStatuses = Readonly<Record<string, LocalStatus>>
-
-interface OpenSubscription {
-  stop: () => void
-  // Até a resposta de `session.open`; com falha na preparação, até o resultado final da assinatura.
-  preparing: boolean
-}
-
-/**
- * Assina só com a conexão ativa: ela pode cair entre a renderização e o efeito, ou dentro da
- * assinatura anterior do mesmo laço, e assinar sem ela é um erro. A reconexão refaz as que faltaram.
- */
-function subscribeLive(
-  client: CoreClient,
-  ...subscription: Parameters<CoreClient['subscribe']>
-): ReturnType<CoreClient['subscribe']> {
-  return client.getState() === 'connected' ? client.subscribe(...subscription) : () => undefined
-}
-
-function without(statuses: SessionStatuses, id: string): SessionStatuses {
-  return Object.fromEntries(Object.entries(statuses).filter(([key]) => key !== id))
-}
-
-/** Junta o estado local às sessões dos eventos; sem `session.created`, só um fim confirmado não aparece. */
-function withStatuses(sessions: SessionView[], statuses: SessionStatuses): SessionView[] {
-  const views: SessionView[] = []
-  const shown = (status: LocalStatus) => (status === 'endUnconfirmed' ? 'ended' : status)
-  for (const session of sessions) {
-    const status = statuses[session.id]
-    views.push(status ? { ...session, status: shown(status) } : session)
-  }
-  for (const [id, status] of Object.entries(statuses)) {
-    if (status === 'ended' || sessions.some((session) => session.id === id)) continue
-    views.push({ id, activity: 'idle', status: shown(status) })
-  }
-  return views
-}
-
-const TERMINAL_ID = 'terminal'
 const COMPACT_QUERY = '(width < 48rem)'
 
 function subscribeCompact(onChange: () => void) {
@@ -169,6 +114,8 @@ interface AppProps {
   live?: boolean
   /** Aparelho remoto só de leitura: sem controles de escrita, e o cliente só envia consultas. */
   readOnly?: boolean
+  /** Deixa o aparelho só de leitura responder aprovações; nada mais passa a escrever. */
+  allowApprovals?: boolean
   desktop?: boolean
   /** Reserva do modo de exemplo; conectada, a interface usa a lista do núcleo. */
   harnesses?: readonly string[]
@@ -199,6 +146,7 @@ export function App({
   events,
   live = false,
   readOnly = false,
+  allowApprovals = false,
   desktop = false,
   sessionStreams = NO_STREAMS,
 
@@ -217,13 +165,15 @@ export function App({
   minimumContrastRatio = 4.5,
 }: AppProps) {
   const t = useT()
-  const client = useMemo(() => (readOnly ? readOnlyRemoteClient(given) : given), [given, readOnly])
+  const client = useMemo(
+    () => (readOnly ? readOnlyRemoteClient(given, { allowApprovals }) : given),
+    [given, readOnly, allowApprovals],
+  )
   // Quem mostra a tela sem conexão já trouxe os exemplos; conectada, ela os ignora se chegarem.
   const loaded = usePiece(samplePiece).value
   const sample = live ? undefined : loaded
   const sidebarId = useId()
-  const connection = useConnectionState(client)
-  const generation = useConnectionGeneration(client)
+  const { connection, generation, catalog } = useCoreConnection(client, live)
   const controls = useMemo(() => queueApprovals(client), [client])
   const usage = useMemo(() => usageApi(client), [client])
   const { preference, cycle } = useTheme()
@@ -297,37 +247,14 @@ export function App({
   const mainRef = useRef<HTMLElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
 
-  // Assinaturas abertas por `open`, por sessão, até terminarem ou a sessão acabar; uma reconexão as refaz.
-  const openedSubscriptions = useRef(new Map<string, OpenSubscription>())
-
-  const releaseOpened = useCallback((id: string) => {
-    const entry = openedSubscriptions.current.get(id)
-    openedSubscriptions.current.delete(id)
-    entry?.stop()
-  }, [])
-
   // A tentativa de fechamento em curso, por sessão (trava síncrona), e o comando cujo resultado
   // ainda é incerto: repetir usa a mesma chave de idempotência.
   const closeLocks = useRef(new Map<string, CommandRequestV1>())
   const closeCommands = useRef(new Map<string, CommandRequestV1>())
 
-  // Um cursor por sessão visível ou fluxo configurado, inclusive após seu encerramento.
-  const replay = useRef(new SessionReplay())
-
   const size = useRef({ cols: 80, rows: 24 })
 
   const [opening, setOpening] = useState(false)
-
-  const [liveSessions, setLiveSessions] = useState<ReadonlyMap<string, SessionView>>(new Map())
-  const [setupGenerations, setSetupGenerations] = useState<ReadonlyMap<string, number>>(new Map())
-
-  // Vale só para a conexão autenticada (geração) que respondeu.
-  const [catalog, setCatalog] = useState<{
-    generation: number
-    value: HarnessCatalog | HarnessListFailure
-  } | null>(null)
-
-  const [statuses, setStatuses] = useState<SessionStatuses>({})
 
   const [closingIds, setClosingIds] = useState<ReadonlySet<string>>(new Set())
 
@@ -335,16 +262,6 @@ export function App({
     if (command && closeLocks.current.get(id) !== command) return
     if (!closeLocks.current.delete(id)) return
     setClosingIds(new Set(closeLocks.current.keys()))
-  }, [])
-
-  const markSession = useCallback((id: string, status: LocalStatus) => {
-    if (replay.current.isFinished(id)) return
-    setStatuses((previous) => {
-      // Um resultado de outra assinatura não remove a ação de fechamento já disponível.
-      if (previous[id] === 'closing' || previous[id] === status) return previous
-      if (previous[id] === 'endUnconfirmed' && status === 'ended') return previous
-      return { ...previous, [id]: status }
-    })
   }, [])
 
   const [chosenSessionId, setChosenSessionId] = useState<string | null>(null)
@@ -363,8 +280,8 @@ export function App({
   // A sessão na tela, legível fora da renderização; vazia assim que ela acaba.
   const shownSession = useRef<SessionView | undefined>(undefined)
 
-  const finishSession = useCallback(
-    (id: string, exited = false) => {
+  const releaseSession = useCallback(
+    (id: string, exited: boolean) => {
       // Antes de mover o foco: o terminal pode informar a perda de foco como entrada.
       if (shownSession.current?.id === id) {
         if (exited) setEndedSession({ displayName: shownSession.current.displayName })
@@ -377,126 +294,12 @@ export function App({
         (button?.dataset.session === id && (active === null || active === document.body))
       )
         mainRef.current?.focus()
-      replay.current.finish(id, exited)
-      releaseOpened(id)
       closeCommands.current.delete(id)
       unlockClose(id)
       clearWarning('close:' + id)
-      setStatuses((previous) => (id in previous ? without(previous, id) : previous))
-      setSetupGenerations((previous) => {
-        if (!previous.has(id)) return previous
-        const next = new Map(previous)
-        next.delete(id)
-        return next
-      })
-      setLiveSessions((previous) => {
-        if (!previous.has(id)) return previous
-        const next = new Map(previous)
-        next.delete(id)
-        return next
-      })
     },
-    [clearWarning, releaseOpened, unlockClose],
+    [clearWarning, unlockClose],
   )
-
-  const receiveSession = useCallback(
-    (event: EventEnvelopeV1) => {
-      if (
-        ![
-          'urn:ads:event:session.created:1',
-          'urn:ads:event:session.activity_changed:1',
-          'urn:ads:event:session.ended:1',
-        ].includes(event.type)
-      )
-        return
-
-      const session = event as SessionEvent
-      const id = session.data.session_id
-      const wasFinished = replay.current.isFinished(id)
-      if (!replay.current.receive(session)) return
-      if (session.type === 'urn:ads:event:session.ended:1') {
-        finishSession(id, true)
-        return
-      }
-      if (wasFinished) setStatuses((previous) => without(previous, id))
-      setLiveSessions((previous) => {
-        const next = new Map(previous)
-        applySessionEvent(next, session)
-        return next
-      })
-    },
-    [finishSession],
-  )
-
-  /** Assina uma sessão aberta aqui desde o começo; `SessionReplay` descarta o que já foi visto. */
-  const followOpened = useCallback(
-    (id: string, entry: OpenSubscription, resumed = false) => {
-      const stop = subscribeLive(client, SESSION_STREAM_PREFIX + id, 0, receiveSession, (code) => {
-        if (openedSubscriptions.current.get(id) !== entry) return
-        releaseOpened(id)
-        if (code === SESSION_CLOSE_PENDING) {
-          markSession(id, 'closing')
-        } else if (entry.preparing) {
-          // Refeita, a assinatura recebe este código também com o fechamento automático em curso:
-          // a sessão fica na lista, com o botão de fechar.
-          if (resumed) markSession(id, 'setupFailed')
-          else finishSession(id)
-        } else {
-          markSession(id, resumed ? 'endUnconfirmed' : 'ended')
-        }
-      })
-      // O fim da sessão pode chegar dentro de `subscribe`, antes de haver o que desligar.
-      if (openedSubscriptions.current.get(id) === entry) entry.stop = stop
-      else stop()
-    },
-    [client, receiveSession, releaseOpened, markSession, finishSession],
-  )
-
-  useEffect(() => {
-    const opened = openedSubscriptions.current
-    if (connection === 'connected') {
-      for (const [id, entry] of [...opened]) followOpened(id, entry, true)
-    }
-    return () => {
-      for (const entry of opened.values()) entry.stop()
-    }
-    // A geração refaz tudo numa reconexão que a tela não chegou a ver.
-  }, [client, connection, generation, followOpened])
-
-  useEffect(() => {
-    const opened = openedSubscriptions.current
-    return () => {
-      opened.clear()
-    }
-  }, [client])
-
-  useEffect(() => {
-    if (!live) return
-    void client.connect().catch(() => undefined)
-    return () => {
-      client.disconnect()
-    }
-  }, [client, live])
-  useEffect(() => {
-    if (!live || connection !== 'connected') return
-    let current = true
-    client.listHarnesses().then(
-      (received) => {
-        if (current) setCatalog({ generation, value: received })
-      },
-      (error: unknown) => {
-        // Erro de uma conexão que já foi trocada não diz nada sobre a atual.
-        if (current && client.getGeneration() === generation)
-          setCatalog({
-            generation,
-            value: error instanceof HarnessListError ? error.reason : 'refused',
-          })
-      },
-    )
-    return () => {
-      current = false
-    }
-  }, [client, live, connection, generation])
 
   const inboxCounts = useInboxCounts(client, live, connection, generation, inboxRefreshMs)
 
@@ -540,9 +343,7 @@ export function App({
           ? currentUsage.value
           : 'ready'
 
-  const liveCatalog =
-    live && connection === 'connected' && catalog?.generation === generation ? catalog.value : null
-  const listed = typeof liveCatalog === 'object' ? liveCatalog : null
+  const listed = typeof catalog === 'object' ? catalog : null
   const unavailableWorkdirs = listed?.missing_workdir_aliases
   const available = live ? (listed?.harnesses ?? NO_STREAMS) : harnesses
   // Conectada, só abre com um apelido que o núcleo anunciou.
@@ -554,55 +355,36 @@ export function App({
   const catalogNotice: MessageKey | null =
     readOnly || !live || connection !== 'connected'
       ? null
-      : liveCatalog === null
+      : catalog === null
         ? 'harness.loading'
-        : typeof liveCatalog === 'string'
-          ? FAILURE_NOTICE[liveCatalog]
-          : liveCatalog.harnesses.length === 0
+        : typeof catalog === 'string'
+          ? FAILURE_NOTICE[catalog]
+          : catalog.harnesses.length === 0
             ? 'harness.none'
             : workdirAlias === undefined && !unavailableWorkdirs
               ? 'harness.noWorkdir'
               : null
 
-  useEffect(() => {
-    replay.current.configure(sessionStreams)
-    if (!live || connection !== 'connected') return
-
-    // A resposta final pertence à instância vista por esta assinatura.
-    const unsubscribe = sessionStreams.map((stream) => {
-      const id = stream.slice(SESSION_STREAM_PREFIX.length)
-      let creation: string | undefined
-      return subscribeLive(
-        client,
-        stream,
-        0,
-        (event) => {
-          if (event.type === 'urn:ads:event:session.created:1') creation = event.id
-          receiveSession(event)
-        },
-        (code) => {
-          if (!stream.startsWith(SESSION_STREAM_PREFIX)) return
-          if (creation !== undefined && creation !== replay.current.creationOf(id)) return
-          if (code === SESSION_CLOSE_PENDING && creation !== undefined) {
-            replay.current.resumeCleanup(id)
-          }
-          markSession(id, code === SESSION_CLOSE_PENDING ? 'closing' : 'ended')
-        },
-      )
-    })
-    return () => {
-      for (const stop of unsubscribe) stop()
-    }
-  }, [client, live, connection, generation, sessionStreams, receiveSession, markSession])
+  const {
+    sessions: liveSessions,
+    isClosable,
+    isFinished,
+    startOpening,
+    finish: finishSession,
+  } = useSessionStreams({
+    client,
+    live,
+    connection,
+    generation,
+    streams: sessionStreams,
+    onFinish: releaseSession,
+  })
 
   const { tasks, sessions } = useMemo(() => {
-    if (live)
-      return {
-        sessions: withStatuses([...liveSessions.values()], statuses),
-      }
+    if (live) return { sessions: liveSessions }
     const replayed = (events ?? sample?.sampleEvents)?.(t) ?? { tasks: [], sessions: [] }
     return { tasks: tasksFrom(replayed.tasks), sessions: sessionsFrom(replayed.sessions) }
-  }, [events, sample, t, live, liveSessions, statuses])
+  }, [events, sample, t, live, liveSessions])
 
   const menuCovers = compact && menuOpen
   useEffect(() => {
@@ -631,49 +413,14 @@ export function App({
   useLayoutEffect(() => {
     shownSession.current = session
   })
-  const sessionName = session ? (session.displayName ?? t('session.unnamed')) : ''
-  // Fonte e entrada são da conexão autenticada atual (0: nenhuma); uma reconexão as refaz.
   const liveGeneration = live && connection === 'connected' ? generation : 0
-  const source = useMemo(
-    () =>
-      liveGeneration > 0 && sessionId !== undefined
-        ? eventByteSource(client, `session/${sessionId}`)
-        : staticByteSource(
-            sessionId === undefined || !sample
-              ? ''
-              : decodeBase64(sample.sampleOutput(t, sessionId, sessionName).data.payload),
-          ),
-    [t, sample, sessionId, sessionName, client, liveGeneration],
-  )
-
-  const input = useMemo(() => {
-    if (readOnly || liveGeneration === 0 || !sessionId) return undefined
-    const write = sessionInput(client, sessionId, reportError, reportSuccess)
-    return (bytes: Uint8Array) => {
-      if (shownSession.current?.id === sessionId) write(bytes)
-    }
-  }, [readOnly, liveGeneration, sessionId, client, reportError, reportSuccess])
-
-  const leaveTerminal = useCallback(() => {
-    mainRef.current?.focus()
+  const isShown = useCallback((id: string) => shownSession.current?.id === id, [])
+  const closeMenu = useCallback(() => {
+    setMenuOpen(false)
   }, [])
-
-  const resize = useCallback(
-    (cols: number, rows: number) => {
-      size.current = { cols: Math.min(1000, cols), rows: Math.min(1000, rows) }
-
-      if (!input || !sessionId) return
-
-      void client
-        .send(newCommand('session.resize', { session_id: sessionId, ...size.current }))
-
-        .then((response) => {
-          if (response.error) reportError()
-          else reportSuccess()
-        }, reportError)
-    },
-    [client, input, sessionId, reportError, reportSuccess],
-  )
+  const noteSize = useCallback((cols: number, rows: number) => {
+    size.current = { cols, rows }
+  }, [])
 
   const open = async (harness: string) => {
     // A lista e o apelido são da conexão em que o botão apareceu.
@@ -692,10 +439,9 @@ export function App({
       setOpeningSessionId((current) => (current === id ? null : current))
     }
 
+    let opened: OpeningSession | undefined
     try {
-      const entry: OpenSubscription = { stop: () => undefined, preparing: true }
-      openedSubscriptions.current.set(id, entry)
-      followOpened(id, entry)
+      opened = startOpening(id)
 
       const response = await client.send(
         newCommand('session.open', {
@@ -706,25 +452,23 @@ export function App({
         }),
       )
 
-      if (openedSubscriptions.current.get(id) !== entry) return
+      if (!opened.isCurrent()) return
       if (response.error) {
-        // O terminal chegou a abrir: a assinatura fica para o resultado do fechamento automático.
         if (response.error.code === SESSION_SETUP_FAILED) {
-          setSetupGenerations((previous) => new Map(previous).set(id, generation))
-          markSession(id, 'setupFailed')
+          opened.failSetup()
         } else {
-          releaseOpened(id)
+          opened.release()
           cancelOpening()
           reportError()
         }
       } else {
-        entry.preparing = false
+        opened.confirm()
         reportSuccess()
       }
     } catch {
       // Não a segue após a queda: acima do limite de sessões, a própria assinatura derruba a conexão,
       // e repeti-la derrubaria todas as seguintes.
-      releaseOpened(id)
+      opened?.release()
       cancelOpening()
       reportError()
     } finally {
@@ -733,7 +477,7 @@ export function App({
   }
 
   const close = (id: string) => {
-    if (closeLocks.current.has(id) || replay.current.isFinished(id)) return
+    if (closeLocks.current.has(id) || isFinished(id)) return
 
     // Depois de um prazo sem resposta o resultado é incerto: repete com a mesma chave e outro id.
     const previous = closeCommands.current.get(id)
@@ -852,26 +596,22 @@ export function App({
           <p role="status" aria-label={t('session.statusLabel')}>
             {sessionNotices.join(' ')}
           </p>
-          {!readOnly &&
-            (session?.status === 'closing' ||
-              (session !== undefined && statuses[session.id] === 'endUnconfirmed') ||
-              (session?.status === 'setupFailed' &&
-                generation !== setupGenerations.get(session.id))) && (
-              <button
-                ref={closeButtonRef}
-                type="button"
-                className={WAITING_BUTTON}
-                data-session={session.id}
-                disabled={connection !== 'connected'}
-                aria-disabled={closingIds.has(session.id)}
-                onKeyDown={ignoreHeldPress}
-                onClick={() => {
-                  close(session.id)
-                }}
-              >
-                {t('session.close')}
-              </button>
-            )}
+          {!readOnly && session && isClosable(session) && (
+            <button
+              ref={closeButtonRef}
+              type="button"
+              className={WAITING_BUTTON}
+              data-session={session.id}
+              disabled={connection !== 'connected'}
+              aria-disabled={closingIds.has(session.id)}
+              onKeyDown={ignoreHeldPress}
+              onClick={() => {
+                close(session.id)
+              }}
+            >
+              {t('session.close')}
+            </button>
+          )}
         </div>
       )}
 
@@ -881,6 +621,9 @@ export function App({
         </p>
       )}
       {live && connection === 'connected' && <p className={styles.notice}>{t('notice.live')}</p>}
+      {readOnly && (
+        <OfflineNotice state={connection} generation={generation} className={styles.notice} />
+      )}
       <UpdateNotice className={styles.notice} />
       <InboxCounts counts={live ? inboxCounts : (sample?.sampleInbox ?? null)} />
       <UsagePanel
@@ -892,52 +635,41 @@ export function App({
         }}
       />
       {live && connection === 'connected' && (
-        <QueueAndApprovals key={generation} api={controls} catalog={listed} readOnly={readOnly} />
+        <QueueAndApprovals
+          key={generation}
+          api={controls}
+          catalog={listed}
+          readOnly={readOnly}
+          allowApprovals={allowApprovals}
+        />
       )}
       <RemoteAccessPanel />
-      <div className={styles.body}>
-        <Sidebar
-          id={sidebarId}
-          open={menuOpen}
-          hidden={compact && !menuOpen}
-          connected={!live || connection === 'connected'}
-          tasks={tasks}
-          sessions={sessions}
-          selectedSessionId={sessionId ?? null}
-          onSelectSession={(id) => {
-            chooseSession(id)
-            setMenuOpen(false)
-            if (compact) document.getElementById(TERMINAL_ID)?.focus()
-          }}
-        />
-        <main
-          ref={mainRef}
-          id={TERMINAL_ID}
-          className={styles.main}
-          tabIndex={-1}
-          // O menu cobre esta área: com o foco aqui, ele fecha.
-          onFocus={() => {
-            setMenuOpen(false)
-          }}
-        >
-          <Terminal
-            source={source}
-            label={t('terminal.label', { name: sessionName })}
-            onInput={input}
-            onResize={resize}
-            resizeDebounceMs={resizeDebounceMs}
-            browserClipboard={!desktop}
-            sessionId={sessionId}
-            autoFocus={mayTakeFocus}
-            onFocus={() => {
-              if (sessionId !== undefined) chooseSession(sessionId)
-            }}
-            leaveKey={leaveKey}
-            onLeave={leaveTerminal}
-            minimumContrastRatio={minimumContrastRatio}
-          />
-        </main>
-      </div>
+      <GraphPanel />
+      <WorkspaceView
+        client={client}
+        generation={liveGeneration}
+        connected={!live || connection === 'connected'}
+        readOnly={readOnly}
+        sample={sample}
+        tasks={tasks}
+        sessions={sessions}
+        session={session}
+        isShown={isShown}
+        onChooseSession={chooseSession}
+        sidebarId={sidebarId}
+        compact={compact}
+        menuOpen={menuOpen}
+        onCloseMenu={closeMenu}
+        mainRef={mainRef}
+        autoFocus={mayTakeFocus}
+        onSize={noteSize}
+        onCommandError={reportError}
+        onCommandSuccess={reportSuccess}
+        browserClipboard={!desktop}
+        resizeDebounceMs={resizeDebounceMs}
+        leaveKey={leaveKey}
+        minimumContrastRatio={minimumContrastRatio}
+      />
     </div>
   )
 }

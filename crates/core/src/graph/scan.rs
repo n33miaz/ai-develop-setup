@@ -64,7 +64,8 @@ impl ScanPolicy {
         toml::from_str(input)
     }
 
-    fn is_secret(&self, name: &str) -> bool {
+    /// Whether a file or folder of this name stays out of the scan.
+    pub fn is_secret(&self, name: &str) -> bool {
         let name = name.to_lowercase();
         let extension = name.rsplit_once('.').map(|(_, extension)| extension);
         SECRET_NAMES.contains(&name.as_str())
@@ -110,8 +111,14 @@ pub struct Place<'a> {
 }
 
 impl Place<'_> {
-    fn is_cli_root(&self) -> bool {
+    /// Whether the root is a folder of an AI CLI, by its path alone.
+    pub fn is_cli_root(&self) -> bool {
         self.root.components().iter().any(|c| is_config_dir(c)) || self.in_profile("")
+    }
+
+    /// Whether one of the two roots is the other or is inside it.
+    pub fn overlaps(&self, other: &Place<'_>) -> bool {
+        self.root.is_loosely_within(other.root) || other.root.is_loosely_within(self.root)
     }
 
     fn in_profile(&self, path: &str) -> bool {
@@ -187,17 +194,28 @@ enum Cited {
     File(String),
     Name(String),
     Github(String),
+    /// A `[[name]]` of a memory page, until the name is matched to a page.
+    Wiki(String),
+    Memory(String),
 }
 
 /// The first `limit` citations of one file and how many came after them.
 #[derive(Default)]
-struct Citations {
+pub(super) struct Citations {
     kept: Vec<(LinkKind, Cited)>,
     limit: usize,
     over: usize,
 }
 
 impl Citations {
+    /// The citations that are paths, not bare names or mentions.
+    pub(super) fn files(&self) -> impl Iterator<Item = (LinkKind, &str)> {
+        self.kept.iter().filter_map(|(kind, cited)| match cited {
+            Cited::File(path) => Some((*kind, path.as_str())),
+            Cited::Name(_) | Cited::Github(_) | Cited::Wiki(_) | Cited::Memory(_) => None,
+        })
+    }
+
     fn add(&mut self, cited: Option<(LinkKind, Cited)>) {
         if self.kept.len() < self.limit {
             self.kept.extend(cited);
@@ -213,13 +231,59 @@ struct Found {
     date: Option<i64>,
     size: Option<u64>,
     cited: Citations,
+    /// The `name` in the front matter of a memory page.
+    title: Option<String>,
+}
+
+/// A folder of agent memory pages. The caller keeps it apart from the workspace,
+/// whose opaque folders do not apply to it.
+#[derive(Clone, Copy)]
+pub struct MemoryStore<'a> {
+    pub place: Place<'a>,
+    pub tree: &'a dyn Tree,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Content {
+    Workspace,
+    Memory,
 }
 
 pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &dyn Tree) -> Scan {
+    scan_with_memory(policy, rules, place, tree, None)
+}
+
+/// [`scan`] plus the pages of a memory store, under the same rules and with its
+/// own `max_entries`. Pages come after the workspace under the node limit.
+pub fn scan_with_memory(
+    policy: &GraphPolicy,
+    rules: &ScanPolicy,
+    place: Place<'_>,
+    tree: &dyn Tree,
+    memory: Option<MemoryStore<'_>>,
+) -> Scan {
     let mut skipped = Skipped::default();
-    let found = walk(policy, rules, place, tree, &mut skipped);
+    let found = walk(policy, rules, place, tree, Content::Workspace, &mut skipped);
+    let mut pages = memory.map_or_else(Vec::new, |store| {
+        let content = Content::Memory;
+        walk(
+            policy,
+            rules,
+            store.place,
+            store.tree,
+            content,
+            &mut skipped,
+        )
+    });
+    // A page is a text file; other files and folders are not nodes.
+    pages.retain(|file| {
+        let name = file.path.rsplit('/').next().unwrap_or_default();
+        !file.is_folder && rules.is_text(name)
+    });
+    point_at_pages(&mut pages);
     let references: Vec<Vec<Reference<'_>>> = found
         .iter()
+        .chain(&pages)
         .map(|file| {
             file.cited
                 .kept
@@ -230,6 +294,9 @@ pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &d
                         Cited::File(path) => Target::File(path),
                         Cited::Name(name) => Target::FileName(name),
                         Cited::Github(id) => Target::Github(id),
+                        Cited::Memory(path) => Target::Memory(path),
+                        // A name no single page has is not a path: it stays unresolved.
+                        Cited::Wiki(_) => Target::Memory(""),
                     },
                 })
                 .collect()
@@ -237,9 +304,12 @@ pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &d
         .collect();
     let entries: Vec<Entry<'_>> = found
         .iter()
+        .chain(&pages)
         .zip(&references)
-        .map(|(file, references)| Entry {
+        .enumerate()
+        .map(|(position, (file, references))| Entry {
             source: match file.is_folder {
+                _ if position >= found.len() => Source::Memory { path: &file.path },
                 true => Source::Folder { path: &file.path },
                 false => Source::File {
                     path: &file.path,
@@ -254,7 +324,9 @@ pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &d
     Scan {
         graph: build_counted(
             policy,
-            entries.iter().zip(found.iter().map(|file| file.cited.over)),
+            entries
+                .iter()
+                .zip(found.iter().chain(&pages).map(|file| file.cited.over)),
         ),
         skipped,
     }
@@ -265,6 +337,7 @@ fn walk(
     rules: &ScanPolicy,
     place: Place<'_>,
     tree: &dyn Tree,
+    kind: Content,
     skipped: &mut Skipped,
 ) -> Vec<Found> {
     let mut found = Vec::new();
@@ -307,6 +380,7 @@ fn walk(
                 date: None,
                 size: None,
                 cited: Citations::default(),
+                title: None,
             });
         }
         listed.sort_by(|a, b| a.name.cmp(&b.name));
@@ -339,8 +413,10 @@ fn walk(
                 date: item.date,
                 size: item.size,
                 cited: Citations::default(),
+                title: None,
             };
-            if matches!(scoped, ScopedPath::Opaque { .. }) {
+            // Opaque folders are of the workspace; a memory page is judged by the other rules.
+            if kind == Content::Workspace && matches!(scoped, ScopedPath::Opaque { .. }) {
                 // Handed to the builder as is: it collapses into the opaque node.
                 found.push(file);
                 continue;
@@ -365,7 +441,10 @@ fn walk(
                 match tree.read(&file.path, rules.max_file_bytes) {
                     Some(text) => {
                         let limit = policy.limits.max_references_per_entry;
-                        file.cited = references(&file.path, &text, limit);
+                        file.cited = citations(&file.path, &text, limit, kind);
+                        if kind == Content::Memory {
+                            file.title = front_matter_name(&text);
+                        }
                     }
                     None => skipped.unreadable += 1,
                 }
@@ -498,9 +577,79 @@ fn without_tabs(line: &str) -> Cow<'_, str> {
     Cow::Owned(spaced)
 }
 
+/// Points the links of memory pages at other pages: a Markdown link by its path,
+/// a `[[name]]` by the file stem or front matter name that only one page has.
+/// Cited paths and names still point at the workspace.
+fn point_at_pages(pages: &mut [Found]) {
+    let mut names: HashMap<String, Option<String>> = HashMap::new();
+    for page in pages.iter() {
+        let file = page.path.rsplit('/').next().unwrap_or_default();
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        for name in [Some(stem), page.title.as_deref()].into_iter().flatten() {
+            names
+                .entry(name.to_owned())
+                .and_modify(|known| {
+                    if known.as_deref() != Some(page.path.as_str()) {
+                        *known = None;
+                    }
+                })
+                .or_insert_with(|| Some(page.path.clone()));
+        }
+    }
+    for (kind, cited) in pages.iter_mut().flat_map(|page| &mut page.cited.kept) {
+        match cited {
+            Cited::File(path) if *kind == LinkKind::Link => {
+                *cited = Cited::Memory(std::mem::take(path));
+            }
+            Cited::Wiki(name) => {
+                if let Some(Some(path)) = names.get(name.as_str()) {
+                    *cited = Cited::Memory(path.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn front_matter_name(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    lines.next().filter(|line| line.trim_end() == "---")?;
+    let mut header = Vec::new();
+    loop {
+        match lines.next()? {
+            line if line.trim_end() == "---" => break,
+            line => header.push(line),
+        }
+    }
+    let name = header
+        .into_iter()
+        .find_map(|line| line.strip_prefix("name:"))?
+        .trim()
+        .trim_matches(['"', '\'']);
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// The `[[name]]` links of a line of prose, without their alias or section.
+fn wiki(prose: &str, cited: &mut Citations) {
+    for after in prose.split("[[").skip(1) {
+        let Some((inside, _)) = after.split_once("]]") else {
+            continue;
+        };
+        let name = inside.split(['|', '#']).next().unwrap_or_default().trim();
+        if !name.is_empty() {
+            cited.add(Some((LinkKind::Link, Cited::Wiki(name.to_owned()))));
+        }
+    }
+}
+
 /// Markdown links, cited paths and names, and pull request or issue mentions.
 /// Fenced code blocks are examples, not citations.
-fn references(source: &str, text: &str, limit: usize) -> Citations {
+pub(super) fn references(source: &str, text: &str, limit: usize) -> Citations {
+    citations(source, text, limit, Content::Workspace)
+}
+
+/// [`references`], with the `[[name]]` links when the text is a memory page.
+fn citations(source: &str, text: &str, limit: usize, kind: Content) -> Citations {
     let mut cited = Citations {
         limit,
         ..Citations::default()
@@ -522,6 +671,9 @@ fn references(source: &str, text: &str, limit: usize) -> Citations {
             continue;
         }
         let prose = without_code(line, |span| cited.add(code_span(span)));
+        if kind == Content::Memory {
+            wiki(&prose, &mut cited);
+        }
         let mut rest = prose.as_str();
         while let Some((before, after)) = rest.split_once("](") {
             plain(before, &mut cited);
@@ -660,15 +812,23 @@ fn link(source: &str, target: &str) -> Option<(LinkKind, Cited)> {
     if let Some(id) = github(target) {
         return Some((LinkKind::Github, Cited::Github(id)));
     }
-    let path = target.split(['#', '?']).next()?.replace("%20", " ");
-    if path.is_empty() || path.contains(':') {
+    let path = target
+        .split(['#', '?'])
+        .next()?
+        .replace("%20", " ")
+        .replace('\\', "/");
+    if path.is_empty() || path.contains(':') || is_rooted(&path) {
         return None;
     }
-    let base = match path.starts_with('/') {
-        true => "",
-        false => source.rsplit_once('/').map_or("", |(folder, _)| folder),
-    };
+    let base = source.rsplit_once('/').map_or("", |(folder, _)| folder);
     Some((LinkKind::Link, Cited::File(resolve(base, &path)?)))
+}
+
+/// Starts at a file system root, a drive or the user's home, not in the
+/// workspace. Takes `/` separators only.
+fn is_rooted(path: &str) -> bool {
+    let drive = matches!(path.as_bytes(), [letter, b':', ..] if letter.is_ascii_alphabetic());
+    drive || path.starts_with('/') || path == "~" || path.starts_with("~/")
 }
 
 fn code_span(span: &str) -> Option<(LinkKind, Cited)> {
@@ -679,8 +839,11 @@ fn code_span(span: &str) -> Option<(LinkKind, Cited)> {
         return Some((LinkKind::Github, Cited::Github(id)));
     }
     if span.contains(['/', '\\']) {
-        let path = resolve("", &span.replace('\\', "/"))?;
-        return Some((LinkKind::Path, Cited::File(path)));
+        let path = span.replace('\\', "/");
+        if is_rooted(&path) {
+            return None;
+        }
+        return Some((LinkKind::Path, Cited::File(resolve("", &path)?)));
     }
     let (stem, extension) = span.rsplit_once('.')?;
     let named = !stem.is_empty()

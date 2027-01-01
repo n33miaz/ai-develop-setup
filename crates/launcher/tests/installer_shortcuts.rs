@@ -232,9 +232,10 @@ fn consent_creates_a_shell_link_and_resume_preserves_the_journal() {
 
     fs::rename(profile.link(), profile.0.join("previous.lnk")).unwrap();
     assert!(profile.apply(true).status.success());
+    // The new shortcut is announced and then recorded.
     assert_eq!(
         profile.journal().lines().count(),
-        journal.lines().count() + 1
+        journal.lines().count() + 2
     );
 }
 

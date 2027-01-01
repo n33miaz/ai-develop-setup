@@ -1,0 +1,10 @@
+# Nome da sessão seguinte em uma cadeia de passagens (ADR 0027).
+
+# Usa {project}, {number} e {date}, cada um exatamente uma vez; o resto é texto
+# fixo, sem chaves nem caracteres de controle, até 128 caracteres no total.
+# Depois de {number} não pode vir outro campo nem um dígito, para o número
+# poder ser lido de volta do nome anterior.
+pattern = "{project} n{number} · {date}"
+
+# Tamanho máximo do nome do projeto, em caracteres. De 1 a 256.
+max_project_chars = 64

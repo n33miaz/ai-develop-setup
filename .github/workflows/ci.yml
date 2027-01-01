@@ -250,7 +250,7 @@ jobs:
           FS_PATHS: '^(crates/adapters/fs/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           STORAGE_PATHS: '^(crates/(storage|memory|memory-cli|private-dir)/|crates/adapters/(claude|codex|memory-import|vault)/|crates/(child-env|core)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Cofre: o crate, os adaptadores de ferramenta testados no mesmo job, as dependências deles no workspace, este workflow e as entradas da compilação.
-          VAULT_PATHS: '^(crates/adapters/(antigravity|claude|codex|qwen|vault)/|crates/(child-env|core|private-dir)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
+          VAULT_PATHS: '^(crates/adapters/(antigravity|claude|codex|collectors|qwen|vault)/|crates/(child-env|core|private-dir)/|crates/contracts/|contracts/|defaults/|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
           # Lançador: o crate, as dependências dele no workspace, os parâmetros dele, as ferramentas testadas no mesmo job, este
           # workflow e as entradas da compilação.
           LAUNCHER_PATHS: '^(crates/(launcher|contracts|child-env|private-dir|testkit)/|contracts/|defaults/(harnesses|host-tuning|installer|launcher|machine-facts|readiness|release-keys)\.toml$|tools/(check_script|machine_facts|test_check_script)\.py$|tools/check_script\.ps1$|\.github/workflows/ci\.yml$|Cargo\.lock$|Cargo\.toml$|rust-toolchain\.toml$|\.cargo/)'
@@ -643,6 +643,9 @@ jobs:
           cargo test --locked -p ads-core --lib -j 2
           cargo test --locked -p ads-child-env -j 2
           cargo test --locked -p ads-adapter-claude -p ads-adapter-codex -p ads-adapter-antigravity -p ads-adapter-qwen -j 2
+      # O mesmo texto de comando tem de rodar em `cmd.exe`, que só o Windows tem.
+      - name: Comando da linha de status nos shells do Windows
+        run: cargo test --locked -p ads-adapter-collectors --test configured_command -j 2
 
   # O lançador supervisiona processos e aplica atualizações no Windows: o lint e os testes rodam aqui também
   # (no Linux eles já rodam no job `rust`); no PR, só quando uma entrada do job muda. As pastas privadas, que ele

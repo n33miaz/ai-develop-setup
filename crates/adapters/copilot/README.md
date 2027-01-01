@@ -1,6 +1,12 @@
 # ads-adapter-copilot
 
-Adapta a ferramenta de linha de comando Copilot ao contrato do núcleo. Por enquanto só edita a linha de status; não abre sessões.
+Adapta a ferramenta de linha de comando Copilot ao contrato do núcleo. Monta os parâmetros de abertura de uma sessão interativa e edita a linha de status; o daemon ainda não o usa.
+
+## Abertura de sessão
+
+`open_params` lê `[tools.copilot]` ([defaults/harnesses.toml](../../../defaults/harnesses.toml), desligada por padrão) e recusa argumentos de modo não interativo (`-p`, `--prompt`, `--acp`, `--server`, `--headless`). O token de publicação não chega à ferramenta pelo ambiente: a política de ambiente nega `GH_*`, `GITHUB_*` e `COPILOT_*`.
+
+`open_with_role` acrescenta as restrições documentadas pela ferramenta ([fontes e lacunas](../../../docs/tools.md#copilot-cli)). Só abre com papel `worker` ou `audit`; `coordinator` e `one_off` são recusados (`LaunchError::RoleHookMissing`). Com papel, recusa `program` que seja `.cmd` ou `.bat` e `args` com `--deny-tool`, `--additional-mcp-config`, `--plugin-dir`, `--enable-mcp-server`, `--enable-all-github-mcp-tools`, `--add-github-mcp-tool`, `--add-github-mcp-toolset` ou `--config-dir`. `open_params` aplica as mesmas regras de papel. `can_publish = true` é recusado em qualquer papel. Não é um bloqueio completo: o login salvo pela própria ferramenta continua valendo.
 
 ## Linha de status
 

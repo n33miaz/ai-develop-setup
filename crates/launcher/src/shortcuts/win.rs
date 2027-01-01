@@ -1,5 +1,8 @@
 use super::{Shortcut, ShortcutLocation};
-use crate::journal::{self, Outcome};
+use crate::{
+    installer_apply::journal_error_message,
+    journal::{self, Outcome},
+};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsStr,
@@ -26,6 +29,10 @@ use windows::{
     },
     core::{HSTRING, Interface},
 };
+
+/// Starts the journal detail, before the receipt, of a shortcut about to take its name. The line is
+/// not a completion: it only proves, if the process stops, that the installer made that file.
+const CREATING: &str = "creating shortcut ";
 
 #[derive(Debug)]
 pub(crate) enum StepError {
@@ -180,7 +187,7 @@ fn digest(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 thread_local! {
-    static WRITE_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static WRITE_FAILURE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn write_link(file: &mut File, bytes: &[u8]) -> io::Result<()> {
@@ -251,8 +258,14 @@ fn describe(file: &mut File) -> io::Result<(String, String)> {
 }
 
 // The link is complete under a temporary name before it takes its own, so a failed write leaves
-// nothing at the destination. The rename never replaces an existing file.
-fn publish(folder: &File, path: &Path, bytes: &[u8]) -> io::Result<File> {
+// nothing at the destination. `announce` runs in between, when the file already has the identity it
+// keeps. The rename never replaces an existing file.
+fn publish(
+    folder: &File,
+    path: &Path,
+    bytes: &[u8],
+    announce: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<()> {
     let name = path
         .file_name()
         .and_then(OsStr::to_str)
@@ -270,21 +283,62 @@ fn publish(folder: &File, path: &Path, bytes: &[u8]) -> io::Result<File> {
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
         .open(temporary)?;
     let published = write_link(&mut file, bytes)
+        .and_then(|()| announce(&file))
         .and_then(|()| ads_private_dir::publish_new(&file, folder, name));
     if let Err(error) = published {
         // Removes the file this attempt created, through its own handle.
         let _ = ads_private_dir::remove_open(&file);
         return Err(error);
     }
-    Ok(file)
+    Ok(())
 }
 
-fn ensure(shortcut: &Shortcut, journal: &journal::Locked) -> io::Result<Ensured> {
+/// The receipt of the shortcut on disk when its creation was announced but not recorded as done:
+/// the process stopped in between. Only the exact file that was announced has that receipt.
+fn announced_receipt(
+    step: &str,
+    journal: &journal::Locked,
+    resolved_path: &Path,
+) -> io::Result<Option<String>> {
+    let Some(destination) = resolved_path.to_str() else {
+        return Ok(None);
+    };
+    // A completion ends the announcements before it, unless it names another destination.
+    let announced: Vec<&str> = journal
+        .results(step)
+        .take_while(|(completed, detail)| {
+            let elsewhere = detail.and_then(destination_of);
+            !completed || elsewhere.is_some_and(|other| other != destination)
+        })
+        .filter_map(|(completed, detail)| detail.filter(|_| !completed))
+        .filter_map(|detail| detail.split_once(CREATING).map(|(_, receipt)| receipt))
+        .collect();
+    if announced.is_empty() {
+        return Ok(None);
+    }
+    let Some((identity, hash)) = inspect(resolved_path)? else {
+        return Ok(None);
+    };
+    let receipt = format!("{identity}{hash}:{destination}");
+    Ok(announced.contains(&&*receipt).then_some(receipt))
+}
+
+/// Whether the shortcut exists and only the record of its creation is missing.
+pub(crate) fn awaits_receipt(shortcut: &Shortcut, journal: &journal::Locked) -> bool {
+    open_shortcut_folder(shortcut, false)
+        .and_then(|(_parents, path)| announced_receipt(&shortcut.step_id(), journal, &path))
+        .is_ok_and(|receipt| receipt.is_some())
+}
+
+fn ensure(shortcut: &Shortcut, journal: &mut journal::Locked) -> io::Result<Ensured> {
     let (parents, resolved_path) = open_shortcut_folder(shortcut, true)?;
     let destination = resolved_path
         .to_str()
         .ok_or_else(|| io::Error::other("shortcut destination is not valid Unicode"))?;
     let step = shortcut.step_id();
+    if let Some(receipt) = announced_receipt(&step, journal, &resolved_path)? {
+        return Ok(Ensured::Confirmed(receipt));
+    }
     let latest = journal.completed_detail(&step);
     let recorded = receipts_for(journal, &step, destination);
     if latest == Some(None) {
@@ -305,14 +359,23 @@ fn ensure(shortcut: &Shortcut, journal: &journal::Locked) -> io::Result<Ensured>
             None => Err(io::Error::other("recorded shortcut has changed")),
         };
     }
+    if fs::symlink_metadata(&resolved_path).is_ok() {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "a file without a receipt already has the name of the shortcut",
+        ));
+    }
     let bytes = link_bytes(&shortcut.target)?;
     let folder = parents.last().expect("held shortcut folder");
-    let file = publish(folder, &resolved_path, &bytes)?;
-    Ok(Ensured::Created(format!(
-        "{}{}:{destination}",
-        identity(&file)?,
-        digest(&bytes)
-    )))
+    let mut receipt = String::new();
+    publish(folder, &resolved_path, &bytes, |file| {
+        receipt = format!("{}{}:{destination}", identity(file)?, digest(&bytes));
+        let detail = super::unfinished(journal, &step, &format!("{CREATING}{receipt}"));
+        journal
+            .append_entry(&step, Outcome::Failed, Some(&detail))
+            .map_err(|error| io::Error::new(error.kind(), journal_error_message(&error)))
+    })?;
+    Ok(Ensured::Created(receipt))
 }
 
 pub(crate) fn apply(
@@ -321,8 +384,8 @@ pub(crate) fn apply(
     file: &str,
 ) -> Result<Outcome, StepError> {
     let step = shortcut.step_id();
-    let journal = journal::Locked::open(folder, file).map_err(StepError::Journal)?;
-    match ensure(shortcut, &journal) {
+    let mut journal = journal::Locked::open(folder, file).map_err(StepError::Journal)?;
+    match ensure(shortcut, &mut journal) {
         Ok(Ensured::Unchanged) => Ok(Outcome::AlreadyDone),
         Ok(Ensured::Confirmed(receipt)) => journal
             .append(&step, Outcome::AlreadyDone, Some(&receipt))
@@ -333,7 +396,7 @@ pub(crate) fn apply(
             .map(|()| Outcome::Done)
             .map_err(StepError::JournalAfterDone),
         Err(reason) => {
-            let detail = reason.to_string();
+            let detail = super::creation_failure(&journal, shortcut, &reason.to_string());
             let journal_error = journal.append(&step, Outcome::Failed, Some(&detail)).err();
             Err(StepError::Step {
                 reason,
@@ -410,8 +473,9 @@ mod tests {
                 Outcome::AlreadyDone
             );
         }
+        // Each shortcut is announced and then recorded.
         let text = fs::read_to_string(root.join("journal.jsonl")).unwrap();
-        assert_eq!(text.lines().count(), 2);
+        assert_eq!(text.lines().count(), 4);
 
         // A completion line without a receipt never trusts or overwrites a file on disk.
         journal::append(
@@ -512,6 +576,118 @@ mod tests {
             fixture.link.target
         );
         assert_eq!(fs::read_dir(folder).unwrap().count(), 1);
+    }
+
+    /// Cuts the last record of the journal to its first `length` bytes, or to all but its line
+    /// break when it is shorter.
+    fn cut_last_record(fixture: &Fixture, length: usize) {
+        let text = fixture.journal();
+        let start = text[..text.len() - 1].rfind('\n').map_or(0, |end| end + 1);
+        let end = start.saturating_add(length).min(text.len() - 1);
+        fs::write(
+            fixture.control.path().join("journal.jsonl"),
+            &text.as_bytes()[..end],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_shortcut_whose_record_was_cut_gets_its_receipt() {
+        // Before the step, inside the receipt, and right before the line break.
+        for length in [1, 40, 120, usize::MAX] {
+            let fixture = Fixture::new();
+            assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+            let bytes = fs::read(&fixture.link.path).unwrap();
+            cut_last_record(&fixture, length);
+
+            assert_eq!(fixture.apply().unwrap(), Outcome::AlreadyDone, "{length}");
+
+            assert_eq!(fs::read(&fixture.link.path).unwrap(), bytes);
+            let journal = fixture.journal();
+            assert_eq!(fixture.apply().unwrap(), Outcome::AlreadyDone);
+            assert_eq!(fixture.journal(), journal);
+            let removed = remove(&fixture.link, &fixture.control, "journal.jsonl").unwrap();
+            assert_eq!(removed, Removal::Removed);
+        }
+    }
+
+    #[test]
+    fn a_cut_record_does_not_vouch_for_another_file() {
+        let fixture = Fixture::new();
+        assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+        cut_last_record(&fixture, 1);
+        // Another link of the user, under the same name.
+        let other = link_bytes(&fixture.link.target.with_file_name("other.exe")).unwrap();
+        fs::write(&fixture.link.path, &other).unwrap();
+        assert!(fixture.apply().is_err());
+        assert_eq!(fs::read(&fixture.link.path).unwrap(), other);
+
+        let fixture = Fixture::new();
+        assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+        cut_last_record(&fixture, usize::MAX);
+        // The planned link, but not the file whose receipt was being written.
+        let mut changed = fs::read(&fixture.link.path).unwrap();
+        changed.extend([0; 4]);
+        fs::write(&fixture.link.path, &changed).unwrap();
+        assert!(fixture.apply().is_err());
+        assert_eq!(fs::read(&fixture.link.path).unwrap(), changed);
+    }
+
+    #[test]
+    fn a_link_of_the_user_to_the_same_target_is_never_claimed_or_removed() {
+        let fixture = Fixture::new();
+        let mut own = link_bytes(&fixture.link.target).unwrap();
+        own.extend([0; 4]);
+        fs::create_dir_all(fixture.link.path.parent().unwrap()).unwrap();
+        fs::write(&fixture.link.path, &own).unwrap();
+        // A record of an earlier step, cut after its first byte.
+        fs::write(fixture.control.path().join("journal.jsonl"), "{").unwrap();
+
+        assert!(fixture.apply().is_err());
+
+        assert!(remove(&fixture.link, &fixture.control, "journal.jsonl").is_err());
+        assert_eq!(fs::read(&fixture.link.path).unwrap(), own);
+    }
+
+    #[test]
+    fn a_shortcut_in_use_during_the_resume_gets_its_receipt_later() {
+        let fixture = Fixture::new();
+        assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+        cut_last_record(&fixture, usize::MAX);
+        let holder = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&fixture.link.path)
+            .unwrap();
+        for _ in 0..2 {
+            assert!(fixture.apply().is_err());
+        }
+        drop(holder);
+
+        assert_eq!(fixture.apply().unwrap(), Outcome::AlreadyDone);
+
+        let removed = remove(&fixture.link, &fixture.control, "journal.jsonl").unwrap();
+        assert_eq!(removed, Removal::Removed);
+    }
+
+    #[test]
+    fn a_shortcut_gets_its_receipt_after_the_cut_record_was_partly_overwritten() {
+        let fixture = Fixture::new();
+        assert_eq!(fixture.apply().unwrap(), Outcome::Done);
+        cut_last_record(&fixture, 100);
+        // A resume that stopped while it was setting the cut record aside.
+        let path = fixture.control.path().join("journal.jsonl");
+        let mut bytes = fs::read(&path).unwrap();
+        let start = bytes.iter().rposition(|byte| *byte == b'\n');
+        let start = start.map_or(0, |end| end + 1);
+        let aside = br#"{"schema_version":1,"step":"cut_record","#;
+        bytes[start..start + aside.len()].copy_from_slice(aside);
+        fs::write(&path, bytes).unwrap();
+
+        assert_eq!(fixture.apply().unwrap(), Outcome::AlreadyDone);
+
+        let removed = remove(&fixture.link, &fixture.control, "journal.jsonl").unwrap();
+        assert_eq!(removed, Removal::Removed);
     }
 
     #[test]

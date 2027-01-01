@@ -42,6 +42,7 @@ dependencies = [
  "ads-private-dir",
  "serde",
  "serde_json",
+ "sha2",
  "toml",
 ]
 
@@ -70,8 +71,10 @@ dependencies = [
 name = "ads-adapter-copilot"
 version = "0.0.0"
 dependencies = [
+ "ads-contracts",
  "ads-core",
  "serde",
+ "serde_json",
  "toml",
 ]
 
@@ -142,6 +145,7 @@ name = "ads-adapter-workspace"
 version = "0.0.0"
 dependencies = [
  "ads-core",
+ "serde_json",
 ]
 
 [[package]]

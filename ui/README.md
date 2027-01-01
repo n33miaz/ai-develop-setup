@@ -57,6 +57,10 @@ resposta à autenticação, a tentativa de conexão falha. Comandos que mudam al
 porque a resposta pode chegar tarde e valer, nem `events.subscribe`, cuja confirmação espera os
 comandos enviados antes dela.
 
+O cliente do relé é só leitura. Com `allowApprovals: true` (padrão `false`), ele também assina e
+envia `approval.answer`; qualquer outra escrita continua recusada. A opção não substitui a recusa
+no núcleo, e nenhuma tela cria esse cliente ainda.
+
 No cliente do relé, `envelopeTtlMs` define a validade do envelope e a validade proposta ao comando
 remoto, em milissegundos (padrão `60000`). O cliente usa o padrão quando o valor não é um inteiro
 seguro positivo ou quando a data resultante não cabe no intervalo representável.
@@ -168,6 +172,11 @@ No Linux, ajuste o caminho para a instalação do Chromium.
 ```sh
 export CHROMIUM_BIN=/usr/bin/chromium
 ```
+
+Se o navegador não abrir o DevTools, o teste o encerra e tenta de novo, até 3
+vezes no total; a falha da última tentativa mostra o fim da saída de erro dele.
+`BROWSER_LAUNCH_ATTEMPTS` troca o total por outro inteiro positivo; vazio ou
+inválido, vale o padrão.
 
 No mesmo terminal, entre em `ui/`, instale as dependências com Node.js 24 ou
 superior e execute o teste.
@@ -294,6 +303,10 @@ corre, se ela falha ou se o daemon não tem o comando, o painel avisa.
 ## Caixa de entrada
 
 Acima de **Uso e contas**, o painel mostra as contagens da [caixa de entrada do dono](../docs/inbox.md#contagens-no-painel) por urgência e por idade. No modo conectado a interface envia `inbox.get` a cada conexão e a cada `VITE_INBOX_REFRESH_MS` milissegundos (padrão 60000, de 1000 a 2147483647). Sem contagem válida, ou com um daemon anterior ao comando, mostra indisponível. Em telas baixas a seção ocupa no máximo um terço da altura visível e rola por dentro.
+
+## Grafo
+
+O painel **Grafo** abre um `graph.json` escolhido neste aparelho, gravado pelo [`ads-graph-export`](../crates/adapters/workspace/README.md), confere o contrato e os índices das ligações e desenha o layout de forças em um canvas, sempre com o grafo inteiro à vista. O arquivo não é enviado a lugar nenhum; acima de 64 MB é recusado. Arrastar, aproximar, buscar e filtrar ainda não estão ligados à tela.
 
 ## Instalar a interface como aplicativo
 

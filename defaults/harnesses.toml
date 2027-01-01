@@ -167,8 +167,10 @@ switch_at_pct = 90
 # Papel de toda sessao desta ferramenta: "coordinator", "worker", "audit" ou "one_off". Comandos e
 # edicoes passam pelas regras de `role-check.toml`. Sem a chave (padrao), nada e conferido. Com ela, a
 # sessao so abre com `ads-role-hook` ao lado do daemon, `program` que nao seja `.cmd` nem `.bat` e
-# `args` sem `--settings`, `--bare` e `--safe-mode`. Nas outras ferramentas, o que cada adaptador aplica
-# esta em `docs/tools.md`.
+# `args` sem `--settings`, `--bare` e `--safe-mode`. Nas outras ferramentas, a sessao nao abre com um
+# papel que o adaptador nao consegue impor: `[tools.codex]` so abre com "audit" (somente leitura),
+# `[tools.qwen]` tambem so com "audit", `[tools.copilot]` com "worker" ou "audit" e
+# `[tools.antigravity]` com nenhum. `can_publish = true` e recusado nas quatro.
 # role = "worker"
 # Permissao de publicar (push, pull request, release) desse papel. Padrao false; exige `role`.
 # can_publish = false
@@ -187,8 +189,16 @@ program = ""
 args = []
 mode = "interactive"
 
-# Mesmas chaves de `[tools.antigravity]`.
+# Sem `switch` e sem contas por pasta. So abre com `role` "audit", com as restricoes de lancamento
+# descritas em `docs/tools.md`; `can_publish = true` e recusado.
 [tools.qwen]
+program = ""
+args = []
+mode = "interactive"
+
+# Sem `switch` e sem contas por pasta. So abre com `role` "worker" ou "audit", com as restricoes de
+# lancamento descritas em `docs/tools.md`; `can_publish = true` e recusado.
+[tools.copilot]
 program = ""
 args = []
 mode = "interactive"

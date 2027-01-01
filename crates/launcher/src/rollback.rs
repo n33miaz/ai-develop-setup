@@ -140,7 +140,7 @@ pub(crate) fn run_command(
     };
     let file = &config.apply_journal_file;
     let activations =
-        journal::completion_details(&dir, file, PACKAGE_STEP).map_err(untrusted_journal)?;
+        journal::resumable_details(&dir, file, PACKAGE_STEP).map_err(untrusted_journal)?;
     let preview = plan(&product, &activations)?;
     if dry_run {
         return Ok(vec![preview.line("would_run")]);

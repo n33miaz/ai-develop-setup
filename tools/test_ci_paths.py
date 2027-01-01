@@ -159,6 +159,12 @@ class WindowsJobLayoutTest(unittest.TestCase):
         self.assertLessEqual(moved, tested["vault-windows"])
         self.assertFalse(moved & tested["pty-windows"])
 
+    def test_the_status_line_command_is_tested_on_windows(self):
+        commands = [" ".join(words) for words in run_commands(job_named(self.jobs, "vault-windows"))]
+        self.assertTrue(
+            any("-p ads-adapter-collectors --test configured_command" in command for command in commands)
+        )
+
     def test_small_jobs_share_one_cache_saved_by_one_job(self):
         savers, settings = [], set()
         for name in ("fs-windows", "storage-windows", "vault-windows"):

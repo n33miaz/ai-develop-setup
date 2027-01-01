@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { RecordGraphV1 } from '../../../contracts/generated/ts/record.graph.v1'
 import {
   buildAdjacency,
+  collectGraphProjects,
   collectTimelineBounds,
   filterGraphByDateRange,
+  filterGraphByProjects,
   searchGraphNodes,
 } from './query'
 
@@ -117,5 +119,50 @@ describe('timeline helpers', () => {
     })
     expect(collectTimelineBounds(graph([{ kind: 'folder', id: 'x', source_path: 'x' }]))).toBeNull()
     expect(collectTimelineBounds(graph([]))).toBeNull()
+  })
+})
+
+describe('graph projects', () => {
+  const doc = graph(
+    [
+      { kind: 'folder', id: 'web', source_path: 'web' },
+      { kind: 'file', id: 'web/a.md', source_path: 'web/a.md' },
+      { kind: 'file', id: 'readme.md', source_path: 'readme.md' },
+      { kind: 'report', id: 'api/r.html', source_path: 'api/r.html' },
+      { kind: 'opaque', id: 'private', source_path: 'private' },
+      { kind: 'memory', id: 'notes/m.md', source_path: 'notes/m.md' },
+      { kind: 'task', id: 'task-1' },
+    ],
+    [
+      { from: 2, to: 1, kind: 'link' },
+      { from: 0, to: 1, kind: 'contains' },
+      { from: 1, to: 3, kind: 'path' },
+      { from: 3, to: 6, kind: 'task' },
+    ],
+  )
+
+  it('lists the top-level folders of the workspace nodes, sorted', () => {
+    expect(collectGraphProjects(doc)).toEqual(['api', 'private', 'web'])
+    expect(collectGraphProjects(graph([]))).toEqual([])
+  })
+
+  it('keeps the nodes of the chosen projects and renumbers their edges', () => {
+    const web = filterGraphByProjects(doc, new Set(['web']))
+    expect(web.nodes.map((node) => node.id)).toEqual(['web', 'web/a.md'])
+    expect(web.edges).toEqual([{ from: 0, to: 1, kind: 'contains' }])
+
+    const both = filterGraphByProjects(doc, new Set(['web', 'api']))
+    expect(both.nodes.map((node) => node.id)).toEqual(['web', 'web/a.md', 'api/r.html'])
+    expect(both.edges).toEqual([
+      { from: 0, to: 1, kind: 'contains' },
+      { from: 1, to: 2, kind: 'path' },
+    ])
+  })
+
+  it('keeps nothing when no project is chosen', () => {
+    const none = filterGraphByProjects(doc, new Set())
+    expect(none.nodes).toEqual([])
+    expect(none.edges).toEqual([])
+    expect(none.omitted).toBe(doc.omitted)
   })
 })

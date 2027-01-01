@@ -336,17 +336,25 @@ mod tests {
     }
 
     #[test]
-    fn codex_unroled_and_non_audit_launches_keep_normal_arguments() {
-        for role in ["", "role = 'worker'"] {
-            let opened = codex_launcher(role).prepare(&codex_request()).unwrap();
-            assert_eq!(
-                opened
-                    .args
-                    .iter()
-                    .map(|arg| arg.as_str())
-                    .collect::<Vec<_>>(),
-                ["--verbose"]
-            );
+    fn codex_unroled_launch_keeps_normal_arguments() {
+        let opened = codex_launcher("").prepare(&codex_request()).unwrap();
+        assert_eq!(
+            opened
+                .args
+                .iter()
+                .map(|arg| arg.as_str())
+                .collect::<Vec<_>>(),
+            ["--verbose"]
+        );
+    }
+
+    #[test]
+    fn codex_roles_without_an_enforceable_limit_are_listed_but_do_not_open() {
+        for role in ["worker", "coordinator", "one_off"] {
+            let launcher = codex_launcher(&format!("role = '{role}'"));
+            assert_eq!(launcher.catalog().harnesses, ["codex"], "{role}");
+            let opened = launcher.prepare(&codex_request());
+            assert!(matches!(opened, Err(ApiError::Invalid)), "{role}");
         }
     }
 

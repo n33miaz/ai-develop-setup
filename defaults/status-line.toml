@@ -1,4 +1,5 @@
-# Papel de defaults/handoff-budget.toml que define os limites mostrados na linha.
+# Papel de defaults/handoff-budget.toml que define os limites mostrados na linha. Vale também
+# para o --role gravado na configuração de cada ferramenta que roda o comando.
 role = "interactive"
 language = "en"
 

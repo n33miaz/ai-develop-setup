@@ -2,6 +2,7 @@ use std::cell::Cell;
 
 use ads_contracts::{
     CommonIdV1, CommonTimestampV1, EventSessionHandoffProposedV2DataNumber as Number,
+    RecordSessionHandoffV2,
 };
 use ads_core::handoff::{DEFAULT_POLICY, HandoffPolicy};
 use ads_core::handoff_check::FileAccess;
@@ -166,4 +167,71 @@ fn a_session_without_an_open_stream_gets_no_proposal() {
         ));
     }
     assert!(never_opened.after(STREAM, 0).unwrap().is_empty());
+}
+
+#[test]
+fn a_watched_session_links_to_the_handoff_that_opened_it() {
+    let record: RecordSessionHandoffV2 = serde_json::from_str(include_str!(
+        "../../../contracts/golden/record.session-handoff.v2/valid/01.json"
+    ))
+    .unwrap();
+    let chain = [record.clone()];
+    let mut watch = ContextWatch::in_chain(record.target_session_id.clone(), &chain)
+        .unwrap()
+        .unwrap();
+    let session = record.target_session_id.as_str();
+    let stream = format!("session/{session}");
+    let mut log = EventLog::new(16, 4);
+    log.append(
+        session,
+        "created",
+        json!({"session_id": session, "task_id": null, "harness": "claude",
+            "mode": "interactive", "cols": 80, "rows": 24, "workdir_alias": "default"}),
+        None,
+    )
+    .unwrap();
+    let document = generate(&HandoffInput {
+        lineage: record.lineage.clone(),
+        current_number: record.number.get(),
+        previous_document_id: Some(record.state_document_id.clone()),
+        document_id: id("document-next"),
+        created_at: record.created_at.clone(),
+        goal: "parser merged".to_owned(),
+        open_work: vec![],
+        next_step: NextStep {
+            action: "run the tests".to_owned(),
+            place: "crates/core".to_owned(),
+            check: "they pass".to_owned(),
+        },
+        decisions: vec![],
+        rules_in_force: vec![],
+        locations: vec![],
+        recovery: "resume in the source session".to_owned(),
+    })
+    .unwrap()
+    .0;
+
+    let raised = watch
+        .observe(
+            &policy(),
+            &mut log,
+            &status(180_000),
+            || Some(document),
+            |_| FileAccess::Readable,
+        )
+        .unwrap();
+
+    assert!(raised);
+    let events = log.after(&stream, 0).unwrap();
+    let data = &events.last().unwrap()["data"];
+    assert_eq!(data["number"], record.number.get());
+    assert_eq!(
+        data["previous_document_id"],
+        record.state_document_id.as_str()
+    );
+    assert!(
+        ContextWatch::in_chain(id("session-elsewhere"), &chain)
+            .unwrap()
+            .is_none()
+    );
 }

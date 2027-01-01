@@ -139,7 +139,7 @@ allow = ["ads-contracts", "ads-core"]
 
 [crates.ads-adapter-copilot]
 path = "crates/adapters/copilot"
-allow = ["ads-core"]
+allow = ["ads-contracts", "ads-core"]
 
 
 [crates.ads-adapter-qwen]

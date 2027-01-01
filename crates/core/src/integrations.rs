@@ -2,9 +2,10 @@
 //! Every integration is off by default. Nothing is downloaded, installed or run here.
 //! The status-line change is text in, text out: no settings file is read or written.
 
+use crate::restricted_folders::touches_restricted;
 use crate::settings_key::{KeyError, add_key, remove_key};
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const DEFAULT_REGISTRY: &str = include_str!("../../../defaults/integrations.toml");
 
@@ -23,12 +24,18 @@ pub struct Integration {
     pub remote_data: String,
     /// How the tool's telemetry is turned off, that it cannot be, or "Unknown: ...".
     pub telemetry: String,
+    /// Variables that turn telemetry off; empty when there is no such switch.
+    #[serde(default)]
+    pub telemetry_off_env: BTreeMap<String, String>,
     pub maintenance_notice: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Registry {
+    /// How folders are compared with the restricted ones. Off refuses more.
+    #[serde(default)]
+    case_sensitive_paths: bool,
     integration: Vec<Integration>,
 }
 
@@ -51,6 +58,16 @@ impl Registry {
                     "telemetry of {:?} is empty: describe how to disable it or say it is unknown",
                     item.id
                 ));
+            }
+            let is_name = |name: &str| {
+                !name.is_empty()
+                    && name
+                        .bytes()
+                        .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+            };
+            let valid = |(name, value): (&String, &String)| is_name(name) && !value.is_empty();
+            if !item.telemetry_off_env.iter().all(valid) {
+                return Err(format!("invalid telemetry_off_env of {:?}", item.id));
             }
         }
         Ok(registry)
@@ -78,6 +95,7 @@ pub enum ScanOutcome {
         version: String,
     },
     /// `reported` and `accepted` hold finding ids; every reported id must be accepted.
+    /// An empty `reported` or a blank id is a scan that did not complete: a clean one is `Safe`.
     Findings {
         integration: String,
         version: String,
@@ -86,13 +104,25 @@ pub enum ScanOutcome {
     },
 }
 
+/// The hooks and binaries the scanner does not read, reviewed by hand at one version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HandReview {
+    pub integration: String,
+    pub version: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EnableRequest<'a> {
     pub id: &'a str,
     pub wants_enabled: bool,
     pub tool_is_claude: bool,
-    pub restricted_profile: bool,
+    /// The folders the profile works in; none given blocks.
+    pub work_folders: &'a [&'a str],
+    /// The `restricted_paths` of the instructions configuration.
+    pub restricted_folders: &'a [String],
     pub scan: ScanOutcome,
+    /// Required whatever the scan says; `None` if nobody reviewed.
+    pub hand_review: Option<HandReview>,
     /// A `statusLine` the user already has that is not owned by an integration.
     pub existing_status_line: bool,
     /// Ids of integrations already enabled.
@@ -109,6 +139,11 @@ pub enum Blocker {
     ScanIntegrationMismatch,
     ScanVersionMismatch,
     ScanFindingsUnaccepted,
+    ScanWithoutFindings,
+    HandReviewMissing,
+    HandReviewMismatch,
+    UnknownWorkFolders,
+    /// A work folder is inside a restricted folder or contains one.
     RestrictedProfile,
     ClaudeOnly,
     ExistingStatusLine,
@@ -124,9 +159,11 @@ pub enum Decision {
     NeedsAcknowledgement {
         disclosures: Vec<String>,
     },
-    /// Allowed; the user accepted these `disclosures`.
+    /// Allowed; the user accepted these `disclosures`. The caller sets `env` on every
+    /// process of the tool while it stays enabled, and writes it to no file.
     Enable {
         disclosures: Vec<String>,
+        env: BTreeMap<String, String>,
     },
     Blocked(Vec<Blocker>),
 }
@@ -164,11 +201,30 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
     if let ScanOutcome::Findings {
         reported, accepted, ..
     } = &req.scan
-        && !reported.is_subset(accepted)
     {
-        blockers.push(Blocker::ScanFindingsUnaccepted);
+        if reported.is_empty() || reported.iter().any(|id| id.trim().is_empty()) {
+            blockers.push(Blocker::ScanWithoutFindings);
+        } else if !reported.is_subset(accepted) {
+            blockers.push(Blocker::ScanFindingsUnaccepted);
+        }
     }
-    if req.restricted_profile {
+    match &req.hand_review {
+        None => blockers.push(Blocker::HandReviewMissing),
+        Some(review) if review.integration != item.id || review.version != item.pinned_version => {
+            blockers.push(Blocker::HandReviewMismatch);
+        }
+        Some(_) => {}
+    }
+    if req.work_folders.is_empty() {
+        blockers.push(Blocker::UnknownWorkFolders);
+    }
+    if req.work_folders.iter().any(|folder| {
+        touches_restricted(
+            folder,
+            req.restricted_folders,
+            registry.case_sensitive_paths,
+        )
+    }) {
         blockers.push(Blocker::RestrictedProfile);
     }
     if item.claude_only && !req.tool_is_claude {
@@ -199,7 +255,10 @@ pub fn decide(registry: &Registry, req: &EnableRequest<'_>) -> Decision {
     if req.acknowledged != disclosures {
         return Decision::NeedsAcknowledgement { disclosures };
     }
-    Decision::Enable { disclosures }
+    Decision::Enable {
+        disclosures,
+        env: item.telemetry_off_env.clone(),
+    }
 }
 
 const STATUS_LINE_KEY: &[&str] = &["statusLine"];
@@ -216,6 +275,8 @@ pub enum StatusLineEnable {
     /// and must not remove it later.
     Enable {
         disclosures: Vec<String>,
+        /// Same meaning as in [`Decision::Enable`].
+        env: BTreeMap<String, String>,
         document: Option<String>,
     },
     Blocked(Vec<Blocker>),
@@ -251,8 +312,9 @@ pub fn enable_status_line(
         Decision::NeedsAcknowledgement { disclosures } => {
             StatusLineEnable::NeedsAcknowledgement { disclosures }
         }
-        Decision::Enable { disclosures } => StatusLineEnable::Enable {
+        Decision::Enable { disclosures, env } => StatusLineEnable::Enable {
             disclosures,
+            env,
             document: changed,
         },
     })
@@ -311,11 +373,16 @@ maintenance_notice = ""
             id,
             wants_enabled: true,
             tool_is_claude: true,
-            restricted_profile: false,
+            work_folders: &["C:/work/repo"],
+            restricted_folders: &[],
             scan: ScanOutcome::Safe {
                 integration: id.into(),
                 version: version.into(),
             },
+            hand_review: Some(HandReview {
+                integration: id.into(),
+                version: version.into(),
+            }),
             existing_status_line: false,
             enabled: &[],
             acknowledged: &[],
@@ -371,7 +438,8 @@ maintenance_notice = ""
         assert_eq!(
             accept(&reg(), &req("a", "1.0.0")),
             Decision::Enable {
-                disclosures: vec!["sends queries".into(), "set A_OFF=1".into()]
+                disclosures: vec!["sends queries".into(), "set A_OFF=1".into()],
+                env: BTreeMap::new()
             }
         );
     }
@@ -389,6 +457,18 @@ maintenance_notice = ""
             decide(&reg(), &r),
             Decision::Blocked(vec![Blocker::ScanFindingsUnaccepted])
         );
+    }
+
+    #[test]
+    fn scan_without_reported_items_blocks() {
+        for accepted in [&[][..], &["f1"][..]] {
+            let mut r = req("a", "1.0.0");
+            r.scan = findings(&[], accepted);
+            assert_eq!(
+                accept(&reg(), &r),
+                Decision::Blocked(vec![Blocker::ScanWithoutFindings])
+            );
+        }
     }
 
     #[test]
@@ -430,7 +510,8 @@ maintenance_notice = ""
         assert_eq!(
             accept(&reg(), &req("s1", "2.0.0")),
             Decision::Enable {
-                disclosures: vec!["none to disable".into()]
+                disclosures: vec!["none to disable".into()],
+                env: BTreeMap::new()
             }
         );
     }
@@ -446,7 +527,7 @@ maintenance_notice = ""
             ("ccstatusline", "login token"),
             ("vibe-kanban", "npm and GitHub"),
         ] {
-            let Decision::Enable { disclosures } = accept(&registry, &req(id, "1.0.0")) else {
+            let Decision::Enable { disclosures, .. } = accept(&registry, &req(id, "1.0.0")) else {
                 panic!("{id} should be enabled once pinned and scanned");
             };
             assert!(disclosures.iter().any(|d| d.contains(expected)), "{id}");
@@ -455,16 +536,72 @@ maintenance_notice = ""
 
     #[test]
     fn scan_of_another_version_blocks() {
+        let mut r = req("a", "0.9.0");
+        r.hand_review = req("a", "1.0.0").hand_review;
         assert_eq!(
-            decide(&reg(), &req("a", "0.9.0")),
+            decide(&reg(), &r),
             Decision::Blocked(vec![Blocker::ScanVersionMismatch])
         );
     }
 
     #[test]
-    fn restricted_profile_blocks() {
+    fn work_folders_touching_a_restricted_one_block() {
         let mut r = req("a", "1.0.0");
-        r.restricted_profile = true;
+        let restricted = ["C:/work/private".to_owned()];
+        r.restricted_folders = &restricted;
+        for work in [
+            "C:/work/private",
+            r"c:\Work\PRIVATE\repo",
+            "C:/work",
+            "/c/work/private",
+            "relative/folder",
+        ] {
+            assert_eq!(
+                decide(
+                    &reg(),
+                    &EnableRequest {
+                        work_folders: &[work],
+                        ..r.clone()
+                    }
+                ),
+                Decision::Blocked(vec![Blocker::RestrictedProfile]),
+                "{work}"
+            );
+        }
+        r.work_folders = &["C:/work/private-notes"];
+        assert!(matches!(accept(&reg(), &r), Decision::Enable { .. }));
+    }
+
+    #[test]
+    fn one_restricted_folder_among_several_blocks() {
+        let restricted = ["C:/work/private".to_owned()];
+        let mut r = req("a", "1.0.0");
+        r.restricted_folders = &restricted;
+        r.work_folders = &["C:/open", "C:/work/private/x"];
+        assert_eq!(
+            decide(&reg(), &r),
+            Decision::Blocked(vec![Blocker::RestrictedProfile])
+        );
+    }
+
+    #[test]
+    fn missing_work_folders_block() {
+        let mut r = req("a", "1.0.0");
+        r.work_folders = &[];
+        assert_eq!(
+            decide(&reg(), &r),
+            Decision::Blocked(vec![Blocker::UnknownWorkFolders])
+        );
+    }
+
+    #[test]
+    fn case_sensitive_paths_can_be_turned_on() {
+        let registry = Registry::parse(&format!("case_sensitive_paths = true\n{PINNED}")).unwrap();
+        let mut r = req("a", "1.0.0");
+        let restricted = ["/srv/Private".to_owned()];
+        r.restricted_folders = &restricted;
+        r.work_folders = &["/srv/private"];
+        assert!(matches!(accept(&registry, &r), Decision::Enable { .. }));
         assert_eq!(
             decide(&reg(), &r),
             Decision::Blocked(vec![Blocker::RestrictedProfile])

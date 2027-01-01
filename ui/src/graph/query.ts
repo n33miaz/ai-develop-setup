@@ -1,5 +1,6 @@
 import type { RecordGraphV1 } from '../../../contracts/generated/ts/record.graph.v1'
 
+type GraphNode = RecordGraphV1['nodes'][number]
 type GraphEdge = RecordGraphV1['edges'][number]
 
 export interface GraphAdjacency {
@@ -48,6 +49,26 @@ export function searchGraphNodes(doc: RecordGraphV1, query: string): number[] {
   })
 }
 
+/** Drops the other nodes and their edges, and renumbers what is left. */
+function keepNodes(doc: RecordGraphV1, keep: (node: GraphNode) => boolean): RecordGraphV1 {
+  const remap = new Map<number, number>()
+  const nodes: RecordGraphV1['nodes'] = []
+
+  doc.nodes.forEach((node, index) => {
+    if (!keep(node)) return
+    remap.set(index, nodes.length)
+    nodes.push(node)
+  })
+
+  const edges: RecordGraphV1['edges'] = []
+  for (const edge of doc.edges) {
+    const from = remap.get(edge.from)
+    const to = remap.get(edge.to)
+    if (from !== undefined && to !== undefined) edges.push({ ...edge, from, to })
+  }
+  return { ...doc, nodes, edges }
+}
+
 function dateBoundary(value: string | undefined): number | undefined {
   if (value === undefined) return undefined
   const milliseconds = Date.parse(value)
@@ -60,26 +81,38 @@ export function filterGraphByDateRange(
 ): RecordGraphV1 {
   const from = dateBoundary(opts.from)
   const to = dateBoundary(opts.to)
-  const remap = new Map<number, number>()
-  const nodes: RecordGraphV1['nodes'] = []
+  // Undated nodes are excluded whenever a date range is active.
+  return keepNodes(
+    doc,
+    ({ date }) =>
+      date !== undefined &&
+      (from === undefined || date >= from) &&
+      (to === undefined || date <= to),
+  )
+}
 
-  doc.nodes.forEach((node, index) => {
-    // Undated nodes are excluded whenever a date range is active.
-    if (node.date === undefined) return
-    if (from !== undefined && node.date < from) return
-    if (to !== undefined && node.date > to) return
-    remap.set(index, nodes.length)
-    nodes.push(node)
+/** The top-level folder a workspace node is in; other sources and root files have none. */
+function projectOf({ kind, source_path }: GraphNode): string | undefined {
+  // Memory paths are not relative to the workspace, so their folders are not projects.
+  if (kind === 'memory' || source_path === undefined) return undefined
+  const slash = source_path.indexOf('/')
+  if (slash >= 0) return source_path.slice(0, slash)
+  return kind === 'folder' || kind === 'opaque' ? source_path : undefined
+}
+
+export function collectGraphProjects(doc: RecordGraphV1): string[] {
+  const projects = new Set(doc.nodes.flatMap((node) => projectOf(node) ?? []))
+  return [...projects].sort()
+}
+
+export function filterGraphByProjects(
+  doc: RecordGraphV1,
+  projects: ReadonlySet<string>,
+): RecordGraphV1 {
+  return keepNodes(doc, (node) => {
+    const project = projectOf(node)
+    return project !== undefined && projects.has(project)
   })
-
-  const edges: RecordGraphV1['edges'] = []
-  for (const edge of doc.edges) {
-    const fromIndex = remap.get(edge.from)
-    const toIndex = remap.get(edge.to)
-    if (fromIndex !== undefined && toIndex !== undefined)
-      edges.push({ ...edge, from: fromIndex, to: toIndex })
-  }
-  return { ...doc, nodes, edges }
 }
 
 export function collectTimelineBounds(doc: RecordGraphV1): { min: string; max: string } | null {

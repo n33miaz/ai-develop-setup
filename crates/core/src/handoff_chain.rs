@@ -172,6 +172,41 @@ fn push_validated(
     result
 }
 
+/// Place of a session in its chain: its number and the document that opened it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionPosition {
+    pub number: u64,
+    /// `None` only for the first session.
+    pub previous_document_id: Option<CommonIdV1>,
+}
+
+/// Where `session_id` stands in `chain`, after validating the whole chain.
+///
+/// With no handoff yet the session is the first one. `None` means a chain that does not contain the
+/// session, so it is never mistaken for a new lineage.
+pub fn session_position(
+    chain: &[RecordSessionHandoffV2],
+    session_id: &CommonIdV1,
+) -> Result<Option<SessionPosition>, ChainError> {
+    validate_chain(chain)?;
+    let opened = chain
+        .iter()
+        .find(|record| &record.target_session_id == session_id);
+    if let Some(record) = opened {
+        return Ok(Some(SessionPosition {
+            number: record.number.get(),
+            previous_document_id: Some(record.state_document_id.clone()),
+        }));
+    }
+    let first = chain
+        .first()
+        .is_none_or(|record| &record.source_session_id == session_id);
+    Ok(first.then_some(SessionPosition {
+        number: 1,
+        previous_document_id: None,
+    }))
+}
+
 /// Validate a complete chain in order from the first handoff.
 pub fn validate_chain(chain: &[RecordSessionHandoffV2]) -> Result<(), ChainError> {
     let Some(first) = chain.first() else {

@@ -42,10 +42,6 @@ fn open(
     open_with_role(config, &request(), Vec::<(String, String)>::new(), &Files)
 }
 
-fn args(config: &AntigravityConfig) -> Result<Vec<String>, LaunchError> {
-    open(config).map(|params| params.args.into_iter().map(String::from).collect())
-}
-
 #[test]
 fn unroled_launch_is_unchanged() {
     let config = build_config("args = ['--verbose']").unwrap();
@@ -55,9 +51,13 @@ fn unroled_launch_is_unchanged() {
 }
 
 #[test]
-fn non_audit_role_keeps_normal_launch_parameters() {
-    let config = build_config("role = 'worker'\nargs = ['--verbose']").unwrap();
-    assert_eq!(args(&config).unwrap(), ["--verbose"]);
+fn every_role_is_refused() {
+    for role in ["worker", "coordinator", "one_off", "audit"] {
+        let config = build_config(&format!("role = '{role}'\nargs = ['--verbose']")).unwrap();
+        assert_eq!(open(&config), Err(LaunchError::RoleHookMissing), "{role}");
+        let plain = open_params(&config, &request(), Vec::<(String, String)>::new(), &Files);
+        assert_eq!(plain, Err(LaunchError::RoleHookMissing), "{role}");
+    }
 }
 
 #[test]
@@ -67,13 +67,20 @@ fn publish_elevation_fails_closed() {
 }
 
 #[test]
-fn audit_role_fails_closed_without_a_documented_read_only_flag() {
-    let config = build_config("role = 'audit'\nargs = ['--verbose']").unwrap();
-    assert_eq!(open(&config), Err(LaunchError::RoleHookMissing));
-}
-
-#[test]
 fn headless_refusal_is_preserved_for_role_launches() {
     let config = build_config("role = 'worker'\nargs = ['--print', 'text']").unwrap();
     assert_eq!(open(&config), Err(LaunchError::Disabled));
+}
+
+#[test]
+fn open_params_cannot_skip_the_role() {
+    let plain = |keys: &str| {
+        let config = build_config(keys).unwrap();
+        open_params(&config, &request(), Vec::<(String, String)>::new(), &Files)
+    };
+    assert_eq!(plain("role = 'audit'"), Err(LaunchError::RoleHookMissing));
+    assert_eq!(
+        plain("role = 'worker'\ncan_publish = true"),
+        Err(LaunchError::RolePublishUnsupported)
+    );
 }

@@ -40,6 +40,7 @@ A configuração e as recusas estão no [README do armazenamento](../storage/REA
 
 - `export_rules(pasta)` grava `organize-rules.toml` e a cópia `organize-rules.backup.toml` numa pasta admitida como as que se organizam; nada é sobrescrito. Ainda sem comando na API e sem tela.
 - `import_rules(pasta)` lê `organize-rules.toml` de uma pasta admitida como as que se organizam e devolve o serviço com essas regras: só arquivo regular com um único nome, sem seguir link, até 64 KiB. Nada é gravado; a pasta a arrumar é a que o dono der a `dry_run`, e o portão, os perfis de CLI, `dry_run`, `max_entries` e `backup_dir` continuam os da máquina.
+- `plan_rule_changes(pasta_das_regras, última_sincronia, aceitas, pasta)` recebe as mudanças que o dono aceitou, uma a uma, entre as de `detect_rule_drift`, e devolve um ensaio novo da pasta com as regras locais mais só essas, junto do serviço que o aplica. Mudança que já não é oferecida com os mesmos valores, ou que só vale junto de outra não aceita, é recusada; lista vazia dá `NoConsent`. O ensaio só lista os arquivos do primeiro nível (o que já está em subpasta não muda de lugar) e as regras não são gravadas. Sem comando da API.
 - `dry_run(pasta)` só lista a pasta e devolve o plano em ensaio, qualquer que seja o padrão `dry_run` da política. Nenhum item nasce consentido e o disco não muda. A ordem é fixa: primeiro a pasta é julgada só pelo texto (`organize::admit_root`), e pasta de perfil de CLI, caminho do produto ou pasta fora das raízes é recusada sem nenhum acesso ao disco; depois ela é aberta como o executor a abre, nome a nome e sem seguir link, e recusada (`RootNotPhysical`) se o caminho real não for o texto dado (link ou junção na pasta ou no caminho até ela); só então é listada, pelos mesmos handles e com a mesma classificação do `apply`.
 - `apply(pasta, plano, itens)` recebe o plano que o dono viu e os nomes que ele consentiu, item a item. O consentimento que o plano já traga é descartado: só os nomes de `itens` rodam. Lista vazia é recusada (`NoConsent`) e nome que não está no plano também (`UnknownItem`). O executor copia cada item para `<backup_dir>/<id do plano>/<nome>` antes de movê-lo, confere o item depois do movimento, nunca apaga nem substitui arquivo e nunca sai da pasta escolhida. Pasta que mudou desde o ensaio, ou plano de outra pasta (`RootMismatch`), é recusada com o disco intacto. Uma falha no meio informa o que moveu e o que não foi tentado (`OrganizeError::Apply`).
 - `export(plano, itens)` e `import(pasta, registro)` levam a aprovação a outra máquina ([organização portátil](../core/README.md#organização-portátil)). `import` faz um ensaio novo da pasta escolhida ali e só aponta o que casa; mover continua exigindo `apply` com os nomes consentidos. Sem comando da API.
@@ -56,6 +57,7 @@ A tabela opcional `[api_adapter]` do TOML do daemon aceita as chaves de [default
 
 `handoff::ContextWatch` acompanha uma sessão ([ADR 0027](../../docs/adr/0027-session-handoff.md)). `observe` recebe o JSON de status que a ferramenta informou, mede o contexto com o [coletor](../adapters/collectors/README.md#medição-de-contexto) e, a partir de `context_threshold_pct` de [`defaults/handoff.toml`](../../defaults/handoff.toml), publica `session.handoff_proposed:2` no stream da sessão.
 
+- `ContextWatch::in_chain` lê da cadeia de passagens o número da sessão e o documento que a abriu; sessão fora de uma cadeia já iniciada não é acompanhada.
 - A proposta sai uma vez e só se repete depois de uma medição abaixo do limiar. Status sem os números não muda nada.
 - Sem documento de estado, ou com ele reprovado na conferência a frio, nada é publicado: `observe` devolve `Withheld` e a medição seguinte tenta de novo. Com `mode = "off"`, o documento nem é pedido.
 - Sessão que não está aberta neste daemon recebe `UnknownSession`.
@@ -383,6 +385,14 @@ host confirmar que não resta nenhuma; com o host em silêncio, a fila espera se
 Os ids que começam com `queue:` são só da fila: o `session.open` do dono com um deles recebe
 `CONFLICT` antes de qualquer pedido ao host.
 
+Despacho ou retomada que falha por erro que não é de armazenamento não descarta o trabalho: o daemon
+registra o código do erro com o id da fila e o da tarefa (`-` quando a falha vem antes de haver um) e
+repete, com espera que começa em `queue_retry_ms` e dobra até `queue_failure_retry_max_ms`. Depois de
+`queue_failure_attempts` tentativas, o trabalho fica parado: `queue.get` traz `halted`, com a etapa
+(`dispatch` ou `recovery`) e o código. Com a retomada parada, nada é despachado e as tarefas em
+`running` seguem sem decisão. Um `queue.start` aceito (com a fila ligada, antes um `queue.stop`) ou o
+reinício do daemon recomeça as tentativas. O estado parado fica só em memória.
+
 `queue::LoggedQueue::bind` liga uma fila já criada ao stream `queue/<id>` do log
 ancorado: recusa um stream criado por outro dono e, a cada abertura, restaura a
 fila parada e grava `queue.stopped` com `reason: restart` se o log dizia ligada.
@@ -635,6 +645,8 @@ Padrões em [defaults/daemon.toml](../../defaults/daemon.toml), aplicados ao ini
 | `close_retry_ms` | 1000 | Espera entre tentativas do fechamento automático. |
 | `queue_session_cols`, `queue_session_rows` | 120, 32 | Tamanho do terminal da sessão em que uma tarefa da fila roda, de 1 a 1000 em cada eixo. |
 | `queue_retry_ms` | 1000 | Espera antes de repetir um despacho da fila ou a gravação do resultado de uma tarefa que falhou por erro recuperável do armazenamento, ou de pedir de novo a um host sem vaga, que recusou o pedido ou ainda abrindo a sessão, de 1 a 300000. |
+| `queue_failure_attempts` | 5 | Tentativas de um despacho ou de uma retomada que falha por outro erro, contando a primeira, de 1 a 100; depois a fila fica parada (`halted` em `queue.get`). |
+| `queue_failure_retry_max_ms` | 30000 | Teto da espera entre essas tentativas, de 1 a 300000. |
 | `queue_text_quiet_ms`, `queue_text_max_wait_ms` | 1500, 30000 | O texto da tarefa é digitado depois de a saída da sessão ficar parada pelo primeiro, ou no máximo pelo segundo desde o início da abertura. De 1 a 300000, e o primeiro nunca maior que o segundo. |
 | `queue_text_submit` | false | `true` faz o daemon apertar Enter depois de digitar o texto da tarefa. |
 | `queue_text_submit_delay_ms` | 500 | Espera entre o texto e esse Enter, de 1 a 300000. |

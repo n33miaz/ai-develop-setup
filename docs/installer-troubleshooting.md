@@ -45,7 +45,9 @@ Cada linha é um JSON:
 
 Para ler, abra o arquivo em modo somente leitura. O resultado mais recente de cada passo vale: um passo que terminou `failed` depois de `done` volta a ficar pendente. Procure a última linha `failed` e leia o `detail`.
 
-Não edite o diário. Se uma linha estiver corrompida ou incompleta, tiver desfecho ou `schema_version` desconhecidos, ou o arquivo for de outra conta, o lançador recusa ler e anexar, sem alterar nada. Para recomeçar do zero, mova o arquivo para outra pasta (todos os passos voltam a ficar pendentes); não o apague.
+Não edite o diário. Se só a última linha estiver incompleta, sem a quebra de linha (o que uma gravação interrompida deixa), não mova o arquivo: ele guarda o histórico que o rollback usa e os recibos que a desinstalação usa. Rode de novo o `--installer-apply`: ele guarda o pedaço numa linha `cut_record` e retoma. `--update` e `--rollback-apply` também retomam; `--doctor` e a desinstalação recusam até lá.
+
+Se uma linha completa estiver corrompida, tiver desfecho ou `schema_version` desconhecidos, ou o arquivo for de outra conta, o lançador recusa ler e anexar, sem alterar nada. Só nesse caso, para recomeçar do zero, mova o arquivo para outra pasta (todos os passos voltam a ficar pendentes); não o apague.
 
 ### Retomar depois de uma interrupção
 
@@ -60,7 +62,7 @@ O comando é idempotente: passo concluído é só conferido e sai `already_done`
 Casos que pedem ação manual:
 
 - Diário de outro plano (tem como concluído um passo que o plano atual não tem): o comando recusa. Mova o arquivo para outro lugar.
-- Atalho `.lnk` no disco sem registro no diário: é tratado como arquivo preexistente e recusado sem substituição.
+- Atalho `.lnk` no disco sem registro no diário: é tratado como arquivo preexistente e recusado sem substituição, mesmo que aponte para o lançador. Se ele não for seu, mova-o para outra pasta e rode de novo.
 - Pasta `versions/.<versão>.partial` de uma cópia interrompida: a próxima tentativa da mesma versão recusa enquanto ela existir. Faça backup e mova a pasta para fora da instalação; o instalador ainda não a remove sozinho.
 - Diário em uso por outro processo: feche o outro processo e rode de novo.
 

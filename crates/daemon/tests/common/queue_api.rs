@@ -451,6 +451,7 @@ impl QueueControl for Counting {
             state: CommandQueueGetResponseV3ResultState::Stopped,
             policy: None,
             running_session_id: None,
+            halted: None,
             tasks: CommandQueueGetResponseV3ResultTasks::new(Vec::new()).unwrap(),
             more_tasks: false,
         })

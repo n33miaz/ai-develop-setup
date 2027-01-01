@@ -10,7 +10,7 @@ Adapta a ferramenta de linha de comando Qwen Code: parâmetros de abertura de se
 
 `status_line::enable` e `status_line::disable` acrescentam e desfazem a chave `ui.statusLine` do `~/.qwen/settings.json` ([formato e fonte](../../../docs/tools.md#qwen-code)). Recebem e devolvem texto: nada aqui abre, grava nem copia arquivo, e nada os chama ainda. A gravação, com cópia e confirmação, depende da [ADR 0041](../../../docs/adr/0041-status-line-settings-writes.md), que segue proposta.
 
-Só essa chave muda. Uma chave com outro valor é recusada (`ForeignValue`), e desfazer só a retira enquanto o valor for o que foi gravado. Se o objeto `ui` não existia, ele é criado e continua no documento, vazio, depois de desfazer. Um `settings.json` que não seja JSON estrito (com comentários, por exemplo) é recusado (`Unreadable`). O comando é o [`ads-status-line`](../collectors/README.md#linha-de-status), que mostra o mesmo limite de troca da política de orçamento de passagem (papel `interactive`, 250k tokens; sem limite em MB nesta ferramenta).
+Só essa chave muda. Uma chave com outro valor é recusada (`ForeignValue`), e desfazer só a retira enquanto o valor for o que foi gravado. Se o objeto `ui` não existia, ele é criado e continua no documento, vazio, depois de desfazer. Um `settings.json` que não seja JSON estrito (com comentários, por exemplo) é recusado (`Unreadable`). O comando é o [`ads-status-line`](../collectors/README.md#linha-de-status), que mostra o mesmo limite de troca da política de orçamento de passagem (papel `interactive` por padrão, 250k tokens; sem limite em MB nesta ferramenta).
 
 Padrões em [defaults/qwen-status-line.toml](../../../defaults/qwen-status-line.toml):
 
@@ -18,6 +18,7 @@ Padrões em [defaults/qwen-status-line.toml](../../../defaults/qwen-status-line.
 |---|---|---|
 | `enabled` | `true` | `false` não acrescenta nada; desfazer continua valendo. |
 | `command` | `ads-status-line` | Comando gravado; precisa rodar em `/bin/sh` e `cmd.exe`. O instalador não põe o programa no `PATH`. |
+| `role` | o de [status-line.toml](../../../defaults/status-line.toml), `interactive` | Papel do [orçamento de passagem](../../../defaults/handoff-budget.toml) cujos limites a linha mostra; vai no comando como `--role`. |
 
 ## Testes
 

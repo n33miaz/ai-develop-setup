@@ -3,3 +3,4 @@
 enabled = true
 # Precisa estar no PATH e rodar igual em "/bin/sh" e "cmd.exe".
 command = "ads-status-line"
+# Sem role, vale o de defaults/status-line.toml; defina aqui só para esta ferramenta ter outro.

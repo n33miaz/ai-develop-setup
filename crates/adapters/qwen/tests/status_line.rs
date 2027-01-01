@@ -16,7 +16,7 @@ fn default_settings_add_only_the_documented_key() {
         parsed(&edited),
         json!({"ui": {
             "theme": "dark",
-            "statusLine": {"type": "command", "command": "ads-status-line"}
+            "statusLine": {"type": "command", "command": "ads-status-line --role interactive"}
         }})
     );
     assert!(edited.ends_with("\"theme\": \"dark\"\n  }\n}\n"));
@@ -71,11 +71,12 @@ fn each_setting_changes_what_is_written() {
     let mut settings = StatusLine {
         enabled: true,
         command: "other-name".to_owned(),
+        role: "headless".to_owned(),
     };
     let edited = enable("{}", &settings).unwrap().unwrap();
     assert_eq!(
         parsed(&edited)["ui"]["statusLine"],
-        json!({"type": "command", "command": "other-name"})
+        json!({"type": "command", "command": "other-name --role headless"})
     );
 
     settings.command = " ".to_owned();
@@ -107,11 +108,23 @@ fn command_must_be_a_bare_cross_shell_name() {
         let settings = StatusLine {
             enabled: true,
             command: command.to_owned(),
+            ..StatusLine::default()
         };
         assert_eq!(
             enable("{}", &settings),
             Err(KeyError::InvalidRequest),
             "accepted invalid command {command:?}"
         );
+    }
+}
+
+#[test]
+fn a_role_outside_the_handoff_budget_is_refused() {
+    for role in ["", "unknown", "interactive; other"] {
+        let settings = StatusLine {
+            role: role.to_owned(),
+            ..StatusLine::default()
+        };
+        assert_eq!(enable("{}", &settings), Err(KeyError::InvalidRequest));
     }
 }

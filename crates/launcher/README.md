@@ -245,7 +245,12 @@ que virou arquivo ou ficou acessível a outra conta, ou um atalho alterado, subs
 bytes idênticos), trocado por link ou sem recibo no diário, faz o passo falhar, sem alterar o que
 está no disco. Passos pendentes rodam normalmente, inclusive pasta que terminou sem chegar a ser
 registrada; já um atalho deixado no disco sem registro no diário é tratado como arquivo preexistente
-e recusado sem substituição.
+e recusado sem substituição, mesmo que aponte para o lançador.
+
+Antes de um atalho receber o nome final, uma linha `failed` com `detail` `creating shortcut <recibo>`
+anuncia o arquivo exato. Se a execução para antes da linha `done`, a retomada compara o arquivo no
+disco com esse recibo e, só se for o mesmo, anexa `already_done`. O pedaço de uma linha cortada nunca
+serve de prova de autoria.
 
 Antes de rodar qualquer passo, o comando recusa, sem criar nem alterar nada, um diário que não pode
 ser lido (veja as condições abaixo) ou que é de outro plano, isto é, tem como concluído um passo
@@ -283,7 +288,8 @@ apagou não volta no `--update`; um que sumiu numa troca interrompida volta.
 O id do passo é o mesmo para qualquer versão. Na retomada, o passo concluído só é dado como
 `already_done` se a versão do pacote é a atual e tem recibo final; outra versão roda de novo. Se a
 execução parou depois da troca do ponteiro e antes da linha do diário, a nova execução vê a versão
-já atual e registra `already_done` sem copiar de novo. Uma execução sem `--package` aceita o passo
+já atual e registra `already_done` sem copiar de novo, mesmo que o diário já tenha a conclusão de
+outra versão, para o rollback não pular nenhuma. Uma execução sem `--package` aceita o passo
 no diário. Instalar a mesma versão quando ela já existe, mas não é a atual, falha sem trocar a versão.
 
 Falha ou interrupção do passo `install_package` antes da troca do ponteiro mantém a versão anterior
@@ -345,10 +351,13 @@ anterior: anexa `failed` com a versão nova e
 `already_done` com a anterior, sem reescrever linhas.
 
 A leitura e o anexo falham, sem ignorar linha e sem alterar o arquivo, se ele for de outra conta
-ou der acesso a ela, tiver linha corrompida ou incompleta (como a de uma gravação interrompida),
-desfecho desconhecido ou versão de esquema desconhecida ou ausente. Um diário gravado antes de as
-linhas terem `schema_version` é recusado assim. Para recomeçar, mova o arquivo para outro lugar:
-todos os passos voltam a ficar pendentes.
+ou der acesso a ela, tiver linha completa corrompida, desfecho desconhecido ou versão de esquema
+desconhecida ou ausente. Um diário gravado antes de as linhas terem `schema_version` é recusado
+assim. Para recomeçar, mova o arquivo para outro lugar: todos os passos voltam a ficar pendentes.
+
+Uma última linha incompleta, como a de uma gravação interrompida, não pede isso: instalação,
+atualização e rollback a guardam numa linha `failed` do passo `cut_record` e retomam. O diagnóstico
+e a desinstalação a recusam até essa retomada.
 
 ## Atualização de versão
 
@@ -453,7 +462,7 @@ remover) e imprime um relatório JSON com `id`, `status`, `target` e, quando nec
 o status é `removed`, `already_absent`, `preserved` ou `blocked`.
 
 - `install_package`: remove versões e ponteiro pelo mesmo caminho verificado de `uninstall` de
-  `install.rs` (recibos conferidos, sem seguir links). Fora do Windows essa remoção ainda não está
+  `install/uninstall_plan.rs` (recibos conferidos, sem seguir links). Fora do Windows essa remoção ainda não está
   disponível e o item sai `blocked`.
 - `shortcut:<local>:<nome>.lnk`: remove o atalho do menu Iniciar ou da área de trabalho pelo caminho
   literal (`APPDATA` e `USERPROFILE` absolutos), só quando o arquivo é comum, sem link, e bate com o

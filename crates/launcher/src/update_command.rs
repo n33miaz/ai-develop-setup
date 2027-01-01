@@ -260,7 +260,7 @@ fn run_with_check(
         |error| format!("installation journal cannot be trusted, nothing was changed: {error}");
     let dir = journal::open(&root).map_err(untrusted_journal)?;
     if dry_run {
-        journal::completion_details(&dir, &config.apply_journal_file, PACKAGE_STEP)
+        journal::resumable_details(&dir, &config.apply_journal_file, PACKAGE_STEP)
             .map_err(untrusted_journal)?;
         let mut line = format!("update: would_run ({previous} -> {target})");
         if build_order::compare(target, &previous) != Some(Ordering::Greater) {

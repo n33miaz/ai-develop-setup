@@ -61,7 +61,8 @@ lida em 25/12/2026.
 `ads-compaction-hook` é o programa do hook `PreToolUse` da
 [compactação de saída](../fs/README.md#compactação-de-saída). Lê a chamada no stdin,
 consulta [`decide`](../../core/README.md#compactação-de-saída-de-comandos) e, se a
-política deixar, responde com o mesmo comando precedido do compactador configurado.
+política deixar, responde com `'<programa>' <comando> || <comando>`: o compactador configurado
+roda o comando, e o original só roda se o compactador sair com erro.
 Nenhum compactador acompanha o produto, e nada aqui liga a opção.
 
 | Opção (todas obrigatórias) | Valor |
@@ -70,8 +71,13 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
 | `--policy` | Arquivo completo no formato de [`output-compaction.toml`](../../../defaults/output-compaction.toml). |
 | `--instructions` | Arquivo completo no formato de [`instructions.toml`](../../../defaults/instructions.toml), de onde vêm as `restricted_paths`. |
 | `--compactor` | Programa que recebe o comando como argumentos (`'<programa>' git status`). |
+| `--compactor-sha256` | SHA-256 do compactador que passou pela varredura. |
 | `--work-folder` | Pasta de trabalho da sessão; repita para cada uma. |
 
+- **Só o binário varrido.** Antes de reescrever, o hook confere o SHA-256 do compactador. Se o
+  arquivo mudou (uma atualização, por exemplo), o comando roda como foi escrito; para voltar a
+  compactar, desfaça a opção e ligue de novo com o registro da nova varredura. Uma troca entre
+  essa conferência e a execução pelo shell não é detectada.
 - **Na dúvida, nada muda.** Opção, arquivo ou carga inválidos, outro evento ou outra
   ferramenta, carga ou arquivo acima de 1 MiB, compactador que não existe ou que o sistema
   não executa (no Windows, só `.exe`, `.com` ou script com `#!`): stdout vazio,
@@ -113,13 +119,21 @@ Nenhum compactador acompanha o produto, e nada aqui liga a opção.
   ([lista](src/compaction_hook.rs)), ou `XDG_CONFIG_HOME` com valor diferente de
   `$HOME/.config`.
 - **Permissão.** A resposta não traz `permissionDecision`, para não pular a confirmação
-  do usuário. A ferramenta avalia as regras de permissão sobre o comando reescrito: uma
-  regra escrita para `git log`, inclusive de negação, não vale para ele. Quem ligar a
-  opção precisa repetir as regras com o compactador.
+  do usuário. A ferramenta avalia as regras de permissão sobre o comando reescrito, e uma regra
+  de negar ou de perguntar vale quando qualquer subcomando casa com ela
+  ([hooks](https://code.claude.com/docs/en/hooks#pretooluse-decision-control),
+  [comandos compostos](https://code.claude.com/docs/en/permissions#compound-commands)). Por isso
+  o comando original fica inteiro depois do `||`: a regra escrita para ele continua valendo,
+  venha de onde vier (usuário, projeto, local, gerenciada, linha de comando ou sessão), sem que
+  o hook leia configuração nenhuma. Uma regra de permitir não cobre o compactador, que pede
+  confirmação ou uma regra própria.
+- **Quando o comando falha.** Um `git log` que falha por si mesmo roda duas vezes, e o erro
+  aparece duas vezes; os comandos da lista só leem.
 - **Limites.** A conferência descreve a árvore no momento da resposta: um processo que muda a
   árvore enquanto o comando roda fica fora dela. Da configuração do `git`, só a do repositório é
-  lida; a global não é. A resposta sem `permissionDecision` ainda não foi exercitada numa sessão
-  real: a referência não descreve esse caso.
+  lida; a global não é. As regras de permissão sobre o comando reescrito seguem a documentação
+  da ferramenta e ainda não foram exercitadas numa sessão real. No modo automático, a ferramenta
+  pode negar o comando reescrito.
 
 ## Tamanho das saídas
 
@@ -150,8 +164,9 @@ nas sessões sem compactação e outro nas sessões com ela.
 
 `ads-role-hook` é o programa do hook `PreToolUse` da
 [conferência de papel](../../core/README.md#conferência-de-papel), para as ferramentas
-`Bash`, `PowerShell`, `Edit`, `Write` e `NotebookEdit` (matcher
-`Bash|PowerShell|Edit|Write|NotebookEdit`). Só a [abertura com papel](#abertura-com-papel)
+`Bash`, `PowerShell`, `Monitor`, `Edit`, `Write` e `NotebookEdit` (matcher
+`Bash|PowerShell|Monitor|Edit|Write|NotebookEdit`). O comando do `Monitor` é julgado como o
+do `Bash`; a fonte `ws` não roda comando e passa. Só a [abertura com papel](#abertura-com-papel)
 o registra; sem papel configurado, nenhuma sessão é conferida.
 
 | Opção | Valor | Padrão |
@@ -185,6 +200,14 @@ o registra; sem papel configurado, nenhuma sessão é conferida.
 - **Limites do registro.** Um comando que chega a uma pasta restrita por variável, curinga,
   aspas no meio do nome ou um `cd` anterior da sessão não é reconhecido. O arquivo cresce
   sem rotação.
+- **Resumo.** `ads-role-hook --summary --events <pasta> [--days <n>] [--policy <arquivo>]`
+  imprime em JSON as contagens por papel, regra e modo na janela indicada e a quantidade de
+  registros inválidos ignorados, sem expor seu conteúdo. A pasta precisa
+  ser absoluta, local e privada do usuário; a leitura tem limite de tamanho e espera
+  um registro em andamento. Uma pasta que não existe dá um resumo vazio e não é criada. Sem `--days`,
+  usa `events.summary_days` da política, que vale 7 dias por padrão em
+  [`defaults/role-check.toml`](../../../defaults/role-check.toml). `--policy` escolhe outro
+  arquivo de política absoluto. `--days` aceita valores de 1 a 3650.
 - A resposta segue a
   [referência de ganchos](https://code.claude.com/docs/en/hooks), lida em 27/12/2026. A
   recusa chegou ao agente numa sessão real da versão 2.1.358; o aviso (`warn`) ainda não
@@ -212,7 +235,9 @@ sessão um papel e a permissão de publicar (padrão `false`); quem a pede não 
 `status_line::enable` e `disable` acrescentam e desfazem a chave `statusLine` num texto de
 `settings.json` recebido; nenhum arquivo é aberto e o daemon ainda não as chama. O comando é
 `ads-status-line --role <papel>`, com os limites de
-[`handoff-budget.toml`](../../../defaults/handoff-budget.toml); as escolhas ficam em
+[`handoff-budget.toml`](../../../defaults/handoff-budget.toml). O papel é o de
+[`status-line.toml`](../../../defaults/status-line.toml), o mesmo das outras ferramentas; a chave
+`role` troca só o desta. As demais escolhas ficam em
 [`claude-status-line.toml`](../../../defaults/claude-status-line.toml). Só os limites em tokens
 aparecem na linha: o de tamanho da transcrição não. Formato e fonte em
 [tools.md](../../../docs/tools.md).

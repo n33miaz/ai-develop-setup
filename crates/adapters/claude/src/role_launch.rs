@@ -13,7 +13,7 @@ use crate::{ClaudeConfig, LaunchError, Probe};
 /// File name, without the executable suffix, of the hook program.
 pub const ROLE_HOOK_PROGRAM: &str = "ads-role-hook";
 /// The tools [`crate::role_hook::answer`] judges.
-const MATCHER: &str = "Bash|PowerShell|Edit|Write|NotebookEdit";
+const MATCHER: &str = "Bash|PowerShell|Monitor|Edit|Write|NotebookEdit";
 /// Arguments that turn hooks off or could replace the settings given here.
 const BYPASSES: [&str; 3] = ["--bare", "--safe-mode", "--settings"];
 

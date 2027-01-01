@@ -90,6 +90,7 @@ fn reopen_preserves_meta_and_reads_every_pragma() {
         [
             "cipher_key",
             "event",
+            "handoff_artifact",
             "log_genesis",
             "meta",
             "sqlite_sequence"

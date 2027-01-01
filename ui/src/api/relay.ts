@@ -36,6 +36,8 @@ export interface RelayClientOptions extends Pick<
   WsClientOptions,
   'answerTimeoutMs' | 'replayEvents' | 'replayBytes'
 > {
+  /** Deixa o aparelho responder aprovações; o resto segue só leitura (padrão `false`). */
+  allowApprovals?: boolean
   /** Reconecta com uma sessão nova após a queda do canal (padrão `true`). */
   reconnectOnDrop?: boolean
   /** Abre um canal com sessão nova; chamado a cada `connect`. Rejeita quando não há rede. */
@@ -60,8 +62,9 @@ const EXPIRING = new Set([
 const MAX_TIMER_MS = 2_147_483_647
 
 /**
- * Cliente do núcleo pelo relé, só leitura. Uma queda reconecta por padrão com uma sessão nova;
- * `reconnectOnDrop: false` deixa a decisão de chamar `connect` novamente para quem usa.
+ * Cliente do núcleo pelo relé, só leitura por padrão. Uma queda reconecta com uma
+ * sessão nova; `reconnectOnDrop: false` deixa a decisão de chamar `connect` de novo para quem
+ * usa.
  */
 export function createRelayCoreClient({
   openChannel,
@@ -69,6 +72,7 @@ export function createRelayCoreClient({
   peer,
   envelopeTtlMs = 60_000,
   reconnectOnDrop = true,
+  allowApprovals = false,
   ...settings
 }: RelayClientOptions): CoreClient {
   const maxEnvelopeTtlMs = 8_640_000_000_000_000 - Date.now()
@@ -83,6 +87,7 @@ export function createRelayCoreClient({
       ...settings,
       reconnectOnDrop,
     }),
+    { allowApprovals },
   )
 }
 
