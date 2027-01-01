@@ -436,11 +436,49 @@ class AuditTest(Folder):
             status = subject.check_redo_rate(str(lanes), None, PARAMS)[0]
         self.assertEqual(status, "unknown")
 
-    def test_stored_result_behind_a_link_is_not_read(self):
+    def test_report_behind_a_link_is_neither_read_nor_replaced(self):
         self.repository()
-        self.items(repo="owner/name", out=self.temp / "real", now=NOW)
-        self.link(self.temp / "alias", self.temp / "real")
-        self.assertFalse(self.items(repo="owner/name", out=self.temp / "alias", now=NOW)[1]["reused"])
+        real = self.temp / "real"
+        self.items(repo="owner/name", out=real / "sub", now=NOW)
+        report = next((real / "sub").iterdir())
+        before = report.read_bytes()
+        self.link(self.temp / "alias", real)
+        self.link(self.temp / "direct", real / "sub")
+        for out in (self.temp / "direct", self.temp / "alias" / "sub", self.temp / "alias" / "new"):
+            with self.subTest(out.name), self.assertRaisesRegex(RuntimeError, "goes through a link"):
+                self.items(repo="owner/name", out=out, now=NOW + timedelta(days=1))
+            self.assertEqual(report.read_bytes(), before)
+        self.assertEqual(sorted(real.rglob("*")), [real / "sub", report])
+
+    def test_output_folder_swapped_before_the_write_replaces_nothing(self):
+        self.repository()
+        out, outside = self.temp / "out", self.temp / "outside"
+        self.items(repo="owner/name", out=out, now=NOW)
+        name = next(out.iterdir()).name
+        self.write({name: "keep"}, root=outside)
+        real = tempfile.mkstemp
+
+        def swap(*args, **kwargs):
+            out.rename(self.temp / "moved")
+            self.link(out, outside)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(tempfile, "mkstemp", swap), self.assertRaisesRegex(RuntimeError, "goes through a link"):
+            self.items(repo="owner/name", out=out, now=NOW + timedelta(days=30))
+        self.assertEqual([(path.name, path.read_text(encoding="utf-8")) for path in outside.iterdir()], [(name, "keep")])
+
+    def test_lanes_file_under_a_private_name_is_not_opened(self):
+        rows = "".join(json.dumps({"lane": name}) + "\n" for name in "abcde")
+        params = {**PARAMS, "graph": {**PARAMS["graph"], "extra_secret_markers": ["payroll"]}}
+        names = ("secret-archive/runs.jsonl", "secret-archive/sub/runs.jsonl", "payroll-2026/runs.jsonl", "data/payroll.jsonl")
+        self.write(dict.fromkeys((*names, "data/runs.jsonl"), rows))
+        self.assertEqual(subject.check_redo_rate(str(self.root / "data/runs.jsonl"), None, params)[0], "yes")
+        unset = subject.input_key(None, None, None, params)
+        for name in names:
+            with self.subTest(name), mock.patch.object(subject, "read_unlinked", side_effect=AssertionError("opened")):
+                lanes = str(self.root / name)
+                self.assertEqual(subject.check_redo_rate(lanes, None, params)[0], "unknown")
+                self.assertEqual(subject.input_key(None, lanes, None, params), unset)
 
     def test_folder_with_a_login_file_is_left_out(self):
         rows = "".join(json.dumps({"lane": name}) + "\n" for name in "abcde")

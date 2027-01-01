@@ -4,7 +4,8 @@
         [--out DIR] [--json]
 
 Project code is never run, links are never followed, secret and login files are never opened (git status
-is told to leave them out too, so their changes are not counted) and nothing is written without --out.
+is told to leave them out too, so their changes are not counted) and nothing is written without --out,
+which is refused when any part of it is a link.
 Git is read as last fetched and never fetches. Unknown items leave the score.
 
 Exit code: 0 assessed, 2 error. Parameters: defaults/project-assessment.toml.
@@ -326,27 +327,37 @@ def check_large_files(files: dict, params: dict) -> tuple[str, str]:
     return status, f"{len(large)} of {total} source files above {limit} bytes: {named(large, params)}"
 
 
-def lanes_path(lanes: str) -> str | None:
-    """Absolute form of --lanes; None when it is in a secret or login folder, or goes through a link."""
-    path = Path(os.path.abspath(lanes))
-    folders = [part.rstrip(" .").lower() for part in path.parts[1:-1]]
-    if is_private(path.name, False, []) or any(
-            part.startswith(CONFIG_DIRS) or part in SECRET_NAMES for part in folders):
-        return None
+def through_link(path: Path) -> bool:
+    """True when a part of an absolute path is a link or cannot be checked; missing parts are not links."""
     # From the root down, so that nothing behind a link is looked at.
     for part in (*reversed(path.parents), path):
         try:
             if is_link(os.lstat(part)):
-                return None
+                return True
+        except (FileNotFoundError, NotADirectoryError):
+            return False
         except OSError:
-            break
-    return None if in_login_folder(path.parent) else str(path)
+            return True
+    return False
 
 
-def read_launches(path: str) -> list[dict]:
+def refuse_linked_output(out: Path) -> None:
+    if through_link(out):
+        raise RuntimeError(f"--out goes through a link or cannot be checked: {out}")
+
+
+def lanes_path(lanes: str, params: dict) -> str | None:
+    """Absolute form of --lanes; None when a part of it is private or a link, or it is in a login folder."""
+    path, markers = Path(os.path.abspath(lanes)), params["graph"]["extra_secret_markers"]
+    if is_private(path.name, False, markers) or any(is_private(part, True, markers) for part in path.parts[1:-1]):
+        return None
+    return None if through_link(path) or in_login_folder(path.parent) else str(path)
+
+
+def read_launches(path: str, params: dict) -> list[dict]:
     text = read_unlinked(Path(path))
     # Checked again: a folder above may have been swapped for a link meanwhile.
-    if lanes_path(path) != path:
+    if lanes_path(path, params) != path:
         raise OSError("the path changed while being read")
     if text.lstrip().startswith("["):
         records = json.loads(text)
@@ -363,11 +374,11 @@ def check_redo_rate(lanes: str | None, project: str | None, params: dict) -> tup
     rules = params["redo"]
     if not lanes:
         return "unknown", "no --lanes file given"
-    path = lanes_path(lanes)
+    path = lanes_path(lanes, params)
     if not path:
         return "unknown", "--lanes names a secret or login path, or goes through a link: not opened"
     try:
-        records = read_launches(path)
+        records = read_launches(path, params)
     except (OSError, ValueError) as exc:
         return "unknown", f"--lanes file not readable: {type(exc).__name__}"
     subjects = []
@@ -590,7 +601,7 @@ def assess(root: Path, params: dict, repo: str | None, lanes: str | None, projec
 def input_key(repo: str | None, lanes: str | None, project: str | None, params: dict) -> str:
     """Fingerprint of everything besides the commit that a stored result depends on."""
     seen = None
-    path = lanes_path(lanes) if lanes else None
+    path = lanes_path(lanes, params) if lanes else None
     if path:
         with contextlib.suppress(OSError):
             info = os.stat(path)
@@ -624,6 +635,9 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
         raise RuntimeError(f"not a folder: {path}")
     if any(part.lower().startswith(CONFIG_DIRS) for part in root.parts) or in_login_folder(root):
         raise RuntimeError("this folder holds the login of a command line tool and is not assessed")
+    if out:
+        out = Path(os.path.abspath(out))
+        refuse_linked_output(out)
     now = now or datetime.now(timezone.utc)
     with inert_git(root):
         repo = repo or origin_repo(root)
@@ -633,7 +647,7 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
         stored = None
         if stored_at:
             with contextlib.suppress(OSError, ValueError):
-                if not is_link(os.lstat(out)):
+                if not through_link(out):
                     stored = json.loads(read_unlinked(stored_at))
         if reusable(stored, commit, key, now, params):
             # Not written back: the age keeps counting from the full assessment.
@@ -647,6 +661,9 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
         try:
             with open(handle, "w", encoding="utf-8") as stream:
                 stream.write(json.dumps(result, indent=2))
+            # Checked again: a folder swapped for a link meanwhile would receive the report. One swapped after
+            # this does not hold the temporary file, so the replacement fails.
+            refuse_linked_output(out)
             os.replace(partial, stored_at)
         finally:
             with contextlib.suppress(FileNotFoundError):
