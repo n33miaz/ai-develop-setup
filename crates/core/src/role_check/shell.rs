@@ -29,7 +29,8 @@ pub enum Dialect {
 /// Simple commands of one script, substitutions included, each with the texts that it receives.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Script {
-    /// A command without words holds the input of a group or of nothing.
+    /// A command without words holds text that no command here receives: the input of a group or of
+    /// nothing, or a PowerShell expression that starts with a string.
     pub commands: Vec<Vec<String>>,
     /// For each command, its heredocs, its here-strings and the text of each `"$(cat <<'EOF' ...)"`.
     pub bodies: Vec<Vec<String>>,
@@ -57,10 +58,15 @@ impl Script {
 
 /// Split `input`; substitutions nested deeper than `depth` are not split.
 pub fn parse(input: &str, dialect: Dialect, depth: u32) -> Script {
-    let mut lexer = Lexer::new(input.chars().collect(), 0, dialect, depth, 0);
-    lexer.out.incomplete = dialect == Dialect::Powershell && powershell::has_lone_return(input);
-    lexer.run();
-    lexer.out
+    Lexer::new(input.chars().collect(), 0, dialect, depth, 0).read()
+}
+
+/// Split text that `cmd` runs, with the PowerShell rules except that a string never stands alone
+/// and `#` starts no comment.
+pub fn parse_cmd(input: &str, depth: u32) -> Script {
+    let mut lexer = Lexer::new(input.chars().collect(), 0, Dialect::Powershell, depth, 0);
+    lexer.cmd = true;
+    lexer.read()
 }
 
 /// Whether each piece of the word `text` is on the list of its shell, which keeps it as it is:
@@ -95,6 +101,8 @@ struct Lexer {
     src: Rc<[char]>,
     pos: usize,
     dialect: Dialect,
+    /// The PowerShell reader is reading text that `cmd` runs.
+    cmd: bool,
     depth: u32,
     out: Script,
     words: Vec<String>,
@@ -123,6 +131,13 @@ struct Lexer {
     braces: usize,
     /// The command follows a PowerShell `&`, `.` or redirection, so its first word is a name.
     invoked: bool,
+    /// The command follows a PowerShell `&`, `.`, `|` or redirection, even with a `(` between,
+    /// so a string in front of it names what runs.
+    called: bool,
+    /// The command starts with a string that nothing calls, so it is a PowerShell expression.
+    text: bool,
+    /// Parenthesis level around each open `{` of PowerShell.
+    blocks: Vec<usize>,
     pending: Vec<Heredoc>,
     nest: u32,
     stop_at_close: bool,
@@ -151,6 +166,7 @@ impl Lexer {
             src,
             pos,
             dialect,
+            cmd: false,
             depth,
             out: Script::default(),
             words: Vec::new(),
@@ -168,6 +184,9 @@ impl Lexer {
             split_at: None,
             braces: 0,
             invoked: false,
+            called: false,
+            text: false,
+            blocks: Vec::new(),
             pending: Vec::new(),
             nest,
             stop_at_close: false,
@@ -251,8 +270,12 @@ impl Lexer {
         for doc in (self.pending.iter_mut().rev()).take_while(|doc| doc.command.is_none()) {
             doc.command = Some(self.out.commands.len());
         }
-        let bodies = std::mem::take(&mut self.bodies);
-        if !self.words.is_empty() || input.is_some() {
+        let mut bodies = std::mem::take(&mut self.bodies);
+        let text = std::mem::take(&mut self.text);
+        if text {
+            bodies.extend(self.words.drain(..).filter(|w| !w.is_empty()));
+        }
+        if text || !self.words.is_empty() || input.is_some() {
             self.out.literal.push(literal);
             self.out.input.push(input);
             self.out.bodies.push(bodies);
@@ -263,6 +286,7 @@ impl Lexer {
     fn end_command(&mut self) {
         self.after_group = false;
         self.invoked = false;
+        self.called = false;
         self.end_word();
         self.skip_word = false;
         self.here_word = false;
@@ -302,6 +326,13 @@ impl Lexer {
         (count > 0).then_some(value)
     }
 
+    fn read(mut self) -> Script {
+        self.out.incomplete =
+            self.dialect == Dialect::Powershell && powershell::has_lone_return(&self.src);
+        self.run();
+        self.out
+    }
+
     fn run(&mut self) {
         match self.dialect {
             Dialect::Posix => self.run_posix(),
@@ -339,6 +370,7 @@ impl Lexer {
             return (String::new(), false);
         }
         let mut sub = Lexer::new(Rc::clone(&self.src), start, self.dialect, 0, self.nest + 1);
+        sub.cmd = self.cmd;
         sub.stop_at_close = true;
         sub.scan = true;
         if self.dialect == Dialect::Posix {
@@ -381,8 +413,11 @@ impl Lexer {
             self.skipped(body.trim().is_empty());
             return;
         }
-        let inner = parse(body, self.dialect, self.depth - 1);
-        self.out.absorb(inner);
+        let src = body.chars().collect();
+        let mut inner = Lexer::new(src, 0, self.dialect, self.depth - 1, 0);
+        inner.cmd = self.cmd;
+        inner.called = self.called && self.words.is_empty();
+        self.out.absorb(inner.read());
     }
 
     /// Substitutions inside text that otherwise stays data (unquoted heredocs, here-strings).
@@ -398,6 +433,7 @@ impl Lexer {
             self.depth,
             self.nest + 1,
         );
+        inner.cmd = self.cmd;
         inner.scan = self.scan;
         match self.dialect {
             Dialect::Posix => inner.scan_posix(),

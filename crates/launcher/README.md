@@ -245,7 +245,13 @@ que virou arquivo ou ficou acessível a outra conta, ou um atalho alterado, subs
 bytes idênticos), trocado por link ou sem recibo no diário, faz o passo falhar, sem alterar o que
 está no disco. Passos pendentes rodam normalmente, inclusive pasta que terminou sem chegar a ser
 registrada; já um atalho deixado no disco sem registro no diário é tratado como arquivo preexistente
-e recusado sem substituição.
+e recusado sem substituição, mesmo que aponte para o lançador.
+
+Antes de um atalho receber o nome final, uma linha `failed` com `detail` `creating shortcut <recibo>`
+anuncia o arquivo exato. Se a execução para antes da linha `done`, a retomada compara o arquivo no
+disco com esse recibo e, só se for o mesmo, anexa `already_done`; a desinstalação usa a mesma prova
+para removê-lo. Se o arquivo não pode ser lido, o reparo avisa em vez de considerá-lo ausente. O
+pedaço de uma linha cortada nunca serve de prova de autoria.
 
 Antes de rodar qualquer passo, o comando recusa, sem criar nem alterar nada, um diário que não pode
 ser lido (veja as condições abaixo) ou que é de outro plano, isto é, tem como concluído um passo
@@ -278,12 +284,18 @@ em uso, fica, e o comando avisa. Qualquer outro arquivo com esse nome faz o pass
 tocado. Em seguida, um atalho registrado e intacto cujo destino não existe é removido e criado de
 novo, apontando para a raiz. O `--update` faz o mesmo depois de concluir, mas não troca um lançador
 que já está lá, não faz nada com `--dry-run` e só avisa se essa etapa falhar. Um atalho que a pessoa
-apagou não volta no `--update`; um que sumiu numa troca interrompida volta.
+apagou não volta no `--update`; um que sumiu numa troca interrompida volta, só no destino onde a
+troca começou. Um diário antigo que não permite saber o destino não recria o atalho sumido no
+`--update`; a instalação com `--apply` o cria.
 
 O id do passo é o mesmo para qualquer versão. Na retomada, o passo concluído só é dado como
 `already_done` se a versão do pacote é a atual e tem recibo final; outra versão roda de novo. Se a
 execução parou depois da troca do ponteiro e antes da linha do diário, a nova execução vê a versão
-já atual e registra `already_done` sem copiar de novo. Uma execução sem `--package` aceita o passo
+já atual e registra `already_done` sem copiar de novo, mesmo que o diário já tenha a conclusão de
+outra versão; se a nova execução traz um pacote de outra versão, a atual, quando íntegra, é
+registrada antes da troca; um recibo ainda pendente dela é conferido e finalizado. Se ela não pode
+ser lida, o passo falha sem trocar. O diário fica travado dessa leitura até o registro, e outra
+instalação ou atualização nesse intervalo é recusada. Assim o rollback não pula nenhuma. Uma execução sem `--package` aceita o passo
 no diário. Instalar a mesma versão quando ela já existe, mas não é a atual, falha sem trocar a versão.
 
 Falha ou interrupção do passo `install_package` antes da troca do ponteiro mantém a versão anterior
@@ -345,10 +357,14 @@ anterior: anexa `failed` com a versão nova e
 `already_done` com a anterior, sem reescrever linhas.
 
 A leitura e o anexo falham, sem ignorar linha e sem alterar o arquivo, se ele for de outra conta
-ou der acesso a ela, tiver linha corrompida ou incompleta (como a de uma gravação interrompida),
-desfecho desconhecido ou versão de esquema desconhecida ou ausente. Um diário gravado antes de as
-linhas terem `schema_version` é recusado assim. Para recomeçar, mova o arquivo para outro lugar:
-todos os passos voltam a ficar pendentes.
+ou der acesso a ela, tiver linha completa corrompida, desfecho desconhecido ou versão de esquema
+desconhecida ou ausente. Um diário gravado antes de as linhas terem `schema_version` é recusado
+assim. Para recomeçar, mova o arquivo para outro lugar: todos os passos voltam a ficar pendentes.
+
+Uma última linha incompleta, como a de uma gravação interrompida, não pede isso: instalação,
+atualização e rollback a guardam numa linha `failed` do passo `cut_record` e retomam (se o corte
+dividiu um caractere, os bytes ficam escapados, com o prefixo `escaped:`). O diagnóstico
+e a desinstalação a recusam até essa retomada.
 
 ## Atualização de versão
 
@@ -453,13 +469,15 @@ remover) e imprime um relatório JSON com `id`, `status`, `target` e, quando nec
 o status é `removed`, `already_absent`, `preserved` ou `blocked`.
 
 - `install_package`: remove versões e ponteiro pelo mesmo caminho verificado de `uninstall` de
-  `install.rs` (recibos conferidos, sem seguir links). Fora do Windows essa remoção ainda não está
+  `install/uninstall_plan.rs` (recibos conferidos, sem seguir links). Fora do Windows essa remoção ainda não está
   disponível e o item sai `blocked`.
 - `shortcut:<local>:<nome>.lnk`: remove o atalho do menu Iniciar ou da área de trabalho pelo caminho
-  literal (`APPDATA` e `USERPROFILE` absolutos), só quando o arquivo é comum, sem link, e bate com o
+  literal (`APPDATA` e `USERPROFILE` absolutos), inclusive o anunciado e não confirmado ou o que
+  teve uma falha depois, só quando o arquivo é comum, sem link, e bate com o
   recibo do diário daquele destino (identidade, tamanho e SHA-256). Arquivo trocado, sem recibo,
   nome que não seja um `.lnk` simples ou variável ausente: `blocked`, sem apagar nada. Já ausente:
-  `already_absent`. Fora do Windows sai `blocked`.
+  `already_absent`. Se o atalho registrado em outro perfil ainda está lá, o item sai `blocked` com
+  esse caminho, para desinstalar de novo a partir dele. Fora do Windows sai `blocked`.
 - `control_folder`: apaga da pasta de controle da raiz, pelo nome exato, só `supervisor.lock`,
   `daemon.lock`, `state.json`, `restart` e `stop`, e depois a pasta vazia. Com o lançador ou o daemon
   em execução sai `blocked`, sem apagar nada; as travas ficam presas durante a remoção, e a do lançador

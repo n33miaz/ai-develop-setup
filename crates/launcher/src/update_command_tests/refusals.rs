@@ -197,7 +197,7 @@ fn refuses_when_the_journal_cannot_be_trusted_and_keeps_the_current_version() {
         .join(&cfg.install_dir_relative)
         .join(&cfg.apply_journal_file);
     let mut content = fs::read_to_string(&journal_path).unwrap();
-    content.push_str("{\"schema_version\":1,");
+    content.push_str("{\"schema_version\":1,\n");
     fs::write(&journal_path, content).unwrap();
     let before = snapshot(&data_of(&data));
 
@@ -278,7 +278,7 @@ fn dry_run_refuses_what_the_update_would_refuse() {
         .join(&cfg.install_dir_relative)
         .join(&cfg.apply_journal_file);
     let mut content = fs::read_to_string(&journal_path).unwrap();
-    content.push_str("{\"schema_version\":1,");
+    content.push_str("{\"schema_version\":1,\n");
     fs::write(&journal_path, content).unwrap();
     let damaged = snapshot(&data_of(&data));
     assert!(

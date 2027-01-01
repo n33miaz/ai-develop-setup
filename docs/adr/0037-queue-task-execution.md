@@ -1,6 +1,6 @@
 # 0037. Queue task execution
 
-Status: proposta. Estende a [ADR 0020](0020-local-api-authentication.md) com o comando de adicionar tarefa e fixa como a fila passa a abrir sessões.
+Status: aceita em 01/01/2027. Estende a [ADR 0020](0020-local-api-authentication.md) com o comando de adicionar tarefa e fixa como a fila passa a abrir sessões. Implementada, com uma diferença no item 2: o id da sessão é `queue:<id do evento>`, do evento que leva a tarefa a `running`, e não `<id da tarefa>-<tentativa>` ([fila de tarefas](../../crates/daemon/README.md#fila-de-tarefas)).
 
 ## Contexto
 

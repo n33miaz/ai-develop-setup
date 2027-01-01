@@ -12,7 +12,139 @@ use std::{
 
 use serde::Deserialize;
 
+use crate::journal::Locked;
+
 const SHORTCUT_EXTENSION: &str = "lnk";
+/// Journal detail of a shortcut about to be removed and created again. While the latest line of
+/// the step starts with it, a missing shortcut is an unfinished repair and not a user's deletion.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) const REPLACING: &str = "replacing a shortcut whose target does not exist";
+/// Follows `REPLACING` and precedes the resolved path of the shortcut being replaced.
+const REPLACING_AT: &str = ": destination ";
+/// Starts the journal detail, before the receipt, of a shortcut about to take its name. The line is
+/// not a completion: it only proves, if the process stops, that the installer made that file.
+pub(crate) const CREATING: &str = "creating shortcut ";
+
+/// Precedes the destination of a replacement that ended without a completion: the shortcut is in
+/// place.
+const ENDED_AT: &str = "replacement ended at destination ";
+
+// A receipt is `volume:id_low:id_high:length:sha256:destination`. Older ones stop at the hash and
+// are matched by the file alone.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn destination_of(receipt: &str) -> Option<&str> {
+    receipt.splitn(6, ':').nth(5)
+}
+
+/// The destination and the remaining text of a replacement line.
+fn marker(detail: &str) -> Option<(Option<&str>, &str)> {
+    let rest = detail.strip_prefix(REPLACING)?;
+    if let Some(named) = rest.strip_prefix(REPLACING_AT) {
+        let (destination, text) = named.split_once(": ").unwrap_or((named, ""));
+        return Some((Some(destination), text));
+    }
+    if rest.is_empty() {
+        return Some((None, ""));
+    }
+    rest.strip_prefix(": ").map(|text| (None, text))
+}
+
+/// The receipt a line announces. Only the start of its text counts: a destination may contain the
+/// same words.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn announcement(detail: &str) -> Option<&str> {
+    marker(detail)
+        .map_or(detail, |(_, text)| text)
+        .strip_prefix(CREATING)
+}
+
+/// The replacement under way at `here`, or anywhere without it: `None` when there is none,
+/// otherwise its destination. Lines of earlier versions name none and belong to the destination of
+/// the completion before them, which is unknown when that one names none either.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn replacement<'a>(
+    journal: &'a Locked,
+    step: &str,
+    here: Option<&str>,
+) -> Option<Option<&'a str>> {
+    // The destination of each open replacement, and whether its marker named it.
+    let mut open: Vec<(Option<&'a str>, bool)> = Vec::new();
+    let mut last = None;
+    let lines: Vec<_> = journal.results(step).collect();
+    for (completed, detail) in lines.into_iter().rev() {
+        let other_than = |ended: &str, at: Option<&str>| at.is_some_and(|at| at != ended);
+        if completed {
+            last = detail.and_then(destination_of);
+            match last {
+                Some(ended) => open.retain(|&(at, _)| other_than(ended, at)),
+                None => open.clear(),
+            }
+            continue;
+        }
+        let detail = detail.unwrap_or_default();
+        if let Some((named, _)) = marker(detail) {
+            let at = named.or(last);
+            open.retain(|&(other, _)| other != at);
+            open.push((at, named.is_some()));
+        } else if let Some(rest) = detail.strip_prefix(ENDED_AT) {
+            let ended = rest.split_once(": ").map_or(rest, |(ended, _)| ended);
+            open.retain(|&(at, _)| other_than(ended, at));
+        } else if announcement(detail).is_none() {
+            // A plain failure ends what an earlier version started; it names no destination.
+            open.retain(|&(_, named)| named);
+        }
+    }
+    open.into_iter()
+        .rev()
+        .map(|(at, _)| at)
+        .find(|at| here.is_none_or(|here| at.is_none_or(|at| at == here)))
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn replacing_detail(destination: &str) -> String {
+    format!("{REPLACING}{REPLACING_AT}{destination}")
+}
+
+#[cfg(test)]
+pub(crate) fn replacement_under_way(journal: &Locked, step: &str) -> bool {
+    replacement(journal, step, None).is_some()
+}
+
+/// `text` as the detail of a line that leaves the replacement it belongs to, if any, under way.
+/// One line says both, so no stop can separate them.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn unfinished(journal: &Locked, step: &str, here: Option<&str>, text: &str) -> String {
+    match replacement(journal, step, here) {
+        Some(Some(destination)) => format!("{}: {text}", replacing_detail(destination)),
+        Some(None) => format!("{REPLACING}: {text}"),
+        None => text.to_owned(),
+    }
+}
+
+/// `reason` as the detail of a failure that ends the replacement at `destination`.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn ended(destination: &str, reason: &str) -> String {
+    format!("{ENDED_AT}{destination}: {reason}")
+}
+
+/// The detail of a failed creation. Only a shortcut seen in place ends the replacement: if it goes
+/// missing later, the user deleted it. One that cannot be checked may still be missing.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn creation_failure(
+    journal: &Locked,
+    shortcut: &Shortcut,
+    here: Option<&str>,
+    reason: &str,
+) -> String {
+    let step = shortcut.step_id();
+    if std::fs::symlink_metadata(&shortcut.path).is_err() {
+        return unfinished(journal, &step, here, reason);
+    }
+    match replacement(journal, &step, here) {
+        Some(Some(destination)) => ended(destination, reason),
+        _ => reason.to_owned(),
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum ShortcutError {
@@ -94,6 +226,12 @@ pub(crate) struct Shortcut {
 }
 
 impl Shortcut {
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub(crate) fn is_missing(&self) -> bool {
+        std::fs::symlink_metadata(&self.path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    }
+
     pub(crate) fn step_id(&self) -> String {
         let location = match self.location {
             ShortcutLocation::StartMenu => "start_menu",

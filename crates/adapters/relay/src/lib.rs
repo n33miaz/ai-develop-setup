@@ -3,7 +3,7 @@
 //! Carries end-to-end encrypted envelopes (`urn:ads:relay:envelope:1`) between devices through a
 //! [`RelayTransport`]; [`WebSocketRelay`] is the one that talks to a relay. The adapter checks
 //! addresses and ciphertext size only: it never decodes, decrypts or logs the ciphertext.
-//! [`remote_queue_command`] names the only commands a remote device may ask for, once the caller
+//! [`remote_command`] names the only commands a remote device may ask for, once the caller
 //! has opened them.
 
 mod config;
@@ -330,13 +330,15 @@ fn nothing_waiting(error: &io::Error) -> bool {
     )
 }
 
-/// A queue change that a remote device may ask for.
+/// A change that a remote device may ask for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RemoteQueueCommand {
+pub enum RemoteCommand {
     /// `queue.create`: a new queue, always stopped.
-    Create,
+    CreateQueue,
     /// `queue.stop`.
-    Stop,
+    StopQueue,
+    /// `approval.answer`, only with `allow_approvals` on.
+    AnswerApproval,
 }
 
 /// Why a command that came through the relay goes no further.
@@ -362,15 +364,16 @@ impl fmt::Display for CommandRefusal {
 
 impl std::error::Error for CommandRefusal {}
 
-/// Reads an opened command as one of the queue changes allowed to remote devices; anything not
-/// listed is refused. `sender` is the `from` of the envelope that carried it.
+/// Reads an opened command as one of the changes allowed to remote devices; anything not listed
+/// is refused. `sender` is the `from` of the envelope that carried it.
 ///
 /// This narrows what may be asked and authorizes nothing: signature, `nonce`, `counter`,
-/// `expires_at`, parameters and queue owner are still for the core to check.
-pub fn remote_queue_command(
+/// `expires_at`, parameters, queue owner and the pending approval are still for the core to check.
+pub fn remote_command(
     sender: &CommonIdV1,
     command: &CommandRequestV1,
-) -> Result<RemoteQueueCommand, CommandRefusal> {
+    config: &RelayConfig,
+) -> Result<RemoteCommand, CommandRefusal> {
     let meta = &command.params.meta;
     let remote = match (meta.origin, &meta.remote) {
         (CommandRequestV1ParamsMetaOrigin::Remote, Some(remote)) => remote,
@@ -380,8 +383,9 @@ pub fn remote_queue_command(
         return Err(CommandRefusal::ForeignDevice);
     }
     match command.method.as_str() {
-        "queue.create" => Ok(RemoteQueueCommand::Create),
-        "queue.stop" => Ok(RemoteQueueCommand::Stop),
+        "queue.create" => Ok(RemoteCommand::CreateQueue),
+        "queue.stop" => Ok(RemoteCommand::StopQueue),
+        "approval.answer" if config.allow_approvals() => Ok(RemoteCommand::AnswerApproval),
         _ => Err(CommandRefusal::NotAllowed),
     }
 }

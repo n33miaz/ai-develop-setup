@@ -3,15 +3,24 @@ import Ajv2020 from 'ajv/dist/2020.js'
 import addFormats from 'ajv-formats'
 import standaloneCode from 'ajv/dist/standalone/index.js'
 
+const WIRE_SCHEMAS =
+  /^(common\.(queue-task-title|workdir-alias)|command\.(auth\.hello|events\.subscribe|harness\.list|queue\.(add|get|configured|create|start|stop)|approval\.(list|answer)|organize\.(plan|apply)\.response|usage\.get|inbox\.get|session\.)|event\.session\.|contract\.local-api\.server-message)/
+
 export function wireValidators() {
-  const id = 'virtual:wire-validators'
+  // Each module holds the validators of the schema files it matches, so that one loaded on
+  // demand stays out of the first script.
+  const modules = {
+    'virtual:wire-validators': WIRE_SCHEMAS,
+    'virtual:graph-validator': /^record\.graph\./,
+  }
   return {
     name: 'wire-validators',
     resolveId(source) {
-      if (source === id) return `\0${id}`
+      if (Object.hasOwn(modules, source)) return `\0${source}`
     },
     load(source) {
-      if (source !== `\0${id}`) return
+      const wanted = source.startsWith('\0') && modules[source.slice(1)]
+      if (!wanted) return
       const directory = new URL('../../contracts/schemas/', import.meta.url)
       const ajv = new Ajv2020({
         strict: true,
@@ -25,11 +34,7 @@ export function wireValidators() {
         if (!file.endsWith('.schema.json')) continue
         const schema = JSON.parse(readFileSync(new URL(file, directory), 'utf8'))
         ajv.addSchema(schema)
-        if (
-          /^(common\.(queue-task-title|workdir-alias)|command\.(auth\.hello|events\.subscribe|harness\.list|queue\.(add|get|configured|create|start|stop)|approval\.(list|answer)|organize\.(plan|apply)\.response|usage\.get|inbox\.get|session\.)|event\.session\.|contract\.local-api\.server-message)/.test(
-            file,
-          )
-        ) {
+        if (wanted.test(file)) {
           exports[schema.$id.replace(/[^a-zA-Z0-9]/g, '_')] = schema.$id
         }
       }

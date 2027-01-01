@@ -232,11 +232,8 @@ fn build(
     }
 
     let prompt = format!(
-        "You are continuing work as session \"{session_name}\". Before anything else, read the \
-         handoff document `{}` kept by the product, then confirm the goal, the open work, the \
-         next first step, the decisions and the rules in force \
-         before changing anything. Do not assume anything the document does not say.",
-        input.document_id.as_str()
+        "You are continuing work as session \"{session_name}\". {}",
+        opening_instruction(&input.document_id)
     );
     Ok((
         HandoffDocument {
@@ -248,6 +245,17 @@ fn build(
         },
         OpeningPrompt(prompt),
     ))
+}
+
+/// What every opening prompt ends with. The session name before it is free text, so only this
+/// ending says which document the session is told to read.
+pub fn opening_instruction(document_id: &CommonIdV1) -> String {
+    format!(
+        "Before anything else, read the handoff document `{}` kept by the product, then confirm \
+         the goal, the open work, the next first step, the decisions and the rules in force before \
+         changing anything. Do not assume anything the document does not say.",
+        document_id.as_str()
+    )
 }
 
 fn rendered(items: &[String]) -> Vec<String> {

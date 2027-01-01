@@ -1,0 +1,10 @@
+.canvas {
+  display: block;
+  width: 100%;
+  height: 20rem;
+  cursor: grab;
+}
+
+.canvas:active {
+  cursor: grabbing;
+}

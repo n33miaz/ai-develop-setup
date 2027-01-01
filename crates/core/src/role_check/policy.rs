@@ -7,7 +7,7 @@ use std::ops::Range;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use super::event::EventSettings;
-use super::shell::{Dialect, PREFIX, Script, parse};
+use super::shell::{Dialect, PREFIX, Script, parse, parse_cmd};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.toml");
 
@@ -626,7 +626,16 @@ impl RolePolicy {
             call.unread = true;
             return;
         };
-        let script = parse(input, dialect, DEPTH);
+        if cmd && input.contains('^') {
+            // `cmd` drops an unquoted `^`; quoting is gone here, so both readings count.
+            let dropped = input.replace('^', "");
+            self.script(call, &dropped, dialect, depth, outer, cmd);
+        }
+        let script = if cmd {
+            parse_cmd(input, DEPTH)
+        } else {
+            parse(input, dialect, DEPTH)
+        };
         // `cmd` gives any other character a meaning of its own, or may do so.
         let plain = |c: char| c.is_alphanumeric() || " \t\r\n&|-_./:+\\*?~".contains(c);
         call.unread |= cmd
@@ -877,8 +886,9 @@ impl RolePolicy {
                     };
                     call.unread |= text.is_empty() || args[range].iter().any(unsure);
                     call.unread |= cmd && text.replace("\r\n", "").contains('\r');
-                    // `cmd` ends the text at its first line feed.
-                    let line = text.lines().next().filter(|_| cmd).unwrap_or(&text);
+                    // `cmd` ends the text at its first line feed; where that is may be unknown.
+                    let ends = cmd && !computed(end);
+                    let line = text.lines().next().filter(|_| ends).unwrap_or(&text);
                     self.script(call, line, inner, depth, Some(expands), cmd);
                 }
                 Operand::File(at) if source(&args[at]) != Some("-") => {
@@ -893,7 +903,12 @@ impl RolePolicy {
                     let literal = script.input[at] == Some(true);
                     // A shell that is the whole command, as in `bash --version`, is given no script.
                     call.unread |= !literal && (!scope.alone || script.input[at].is_some());
-                    for body in &script.bodies[at] {
+                    // A text without a command may come through a pipe, as in `'...' | bash`.
+                    let piped = (script.commands.iter().zip(&script.bodies))
+                        .filter(|(words, _)| words.is_empty() && script.input[at].is_none())
+                        .filter(|_| dialect == Dialect::Powershell);
+                    let bodies = piped.flat_map(|(_, bodies)| bodies);
+                    for body in script.bodies[at].iter().chain(bodies) {
                         self.script(call, body, inner, depth, Some(expands || !literal), cmd);
                     }
                 }

@@ -58,5 +58,10 @@
     "params": {
       "additionalProperty": "path"
     }
+  },
+  "10-unknown-halt-stage.json": {
+    "rule": "A etapa parada é dispatch ou recovery.",
+    "keyword": "enum",
+    "instancePath": "/result/halted/stage"
   }
 }

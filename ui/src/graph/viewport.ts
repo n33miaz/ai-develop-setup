@@ -91,6 +91,26 @@ export function zoomViewportAt(
   }
 }
 
+/** Scale change per wheel pixel, as a natural exponent: a 100 px notch zooms by about 1.22. */
+export const DEFAULT_ZOOM_SPEED = 0.002
+
+const WHEEL_UNIT_PX = [1, 25, 500]
+const MAX_WHEEL_PX = 100
+const PINCH_GAIN = 10
+
+/**
+ * Zoom factor for a wheel event: above 1 when scrolling up, below 1 when scrolling down.
+ * One event never zooms more than one wheel notch.
+ */
+export function wheelZoomFactor(
+  { deltaY, deltaMode, ctrlKey }: Pick<WheelEvent, 'deltaY' | 'deltaMode' | 'ctrlKey'>,
+  speed = DEFAULT_ZOOM_SPEED,
+): number {
+  // Browsers report a trackpad pinch as small wheel deltas with Ctrl held.
+  const pixels = deltaY * (WHEEL_UNIT_PX[deltaMode] ?? 1) * (ctrlKey ? PINCH_GAIN : 1)
+  return Math.exp(-Math.min(MAX_WHEEL_PX, Math.max(-MAX_WHEEL_PX, pixels)) * speed)
+}
+
 /**
  * Fit the viewport to contain all given points with optional padding.
  * Returns a viewport centered on the points' bounding box.

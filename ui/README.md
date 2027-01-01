@@ -173,6 +173,13 @@ No Linux, ajuste o caminho para a instalação do Chromium.
 export CHROMIUM_BIN=/usr/bin/chromium
 ```
 
+Se o navegador não abrir o DevTools ou não responder com a página, o teste o
+encerra e tenta de novo, até 3 vezes no total; se ele não abrir o DevTools na
+última tentativa, a falha mostra o fim da saída de erro dele.
+`BROWSER_LAUNCH_ATTEMPTS` troca o total por outro inteiro positivo; vazio ou
+inválido, vale o padrão. Um processo de teste que não sai em 5 segundos é forçado;
+se não sair em mais 5, o teste falha sem abrir outro navegador.
+
 No mesmo terminal, entre em `ui/`, instale as dependências com Node.js 24 ou
 superior e execute o teste.
 
@@ -188,9 +195,11 @@ um só, `.test-tmp/browser-profile`, reaproveitado entre execuções para que ca
 não deixe um perfil novo no disco. Antes de usá-lo, o teste confere que é uma pasta
 real, não um link nem uma junção, e apaga o `DevToolsActivePort` deixado antes. Se
 não for uma pasta real, o teste para sem tocar no destino; mova o item para outro
-lugar e rode de novo. O teste não limita o tamanho do perfil em bytes: o cache
-pertence ao navegador e pode crescer entre execuções. Para recomeçar, com nenhum
-teste rodando, mova a pasta para outro lugar.
+lugar e rode de novo. Antes de repetir a abertura do navegador, o teste confere que
+a pasta ainda é a mesma; se foi trocada, para sem apagar nada nela. O teste não
+limita o tamanho do perfil em bytes: o cache pertence ao navegador e pode crescer
+entre execuções. Para recomeçar, com nenhum teste rodando, mova a pasta para outro
+lugar.
 
 Só uma execução por vez usa o perfil. Enquanto roda, o teste mantém o arquivo
 `.test-tmp/browser-profile.lock`, com o número do processo, e uma segunda execução
@@ -298,6 +307,10 @@ corre, se ela falha ou se o daemon não tem o comando, o painel avisa.
 ## Caixa de entrada
 
 Acima de **Uso e contas**, o painel mostra as contagens da [caixa de entrada do dono](../docs/inbox.md#contagens-no-painel) por urgência e por idade. No modo conectado a interface envia `inbox.get` a cada conexão e a cada `VITE_INBOX_REFRESH_MS` milissegundos (padrão 60000, de 1000 a 2147483647). Sem contagem válida, ou com um daemon anterior ao comando, mostra indisponível. Em telas baixas a seção ocupa no máximo um terço da altura visível e rola por dentro.
+
+## Grafo
+
+O painel **Grafo** abre um `graph.json` escolhido neste aparelho, gravado pelo [`ads-graph-export`](../crates/adapters/workspace/README.md), confere o contrato e os índices das ligações e desenha o layout de forças em um canvas, sempre com o grafo inteiro à vista. O arquivo não é enviado a lugar nenhum; acima de 64 MB é recusado. Arrastar, aproximar, buscar e filtrar ainda não estão ligados à tela.
 
 ## Instalar a interface como aplicativo
 

@@ -28,6 +28,8 @@ pub mod output_measurement;
 pub mod pairing_key;
 pub mod queue;
 pub mod refusal;
+mod repeatable_command;
+mod restricted_folders;
 pub mod role_check;
 pub mod routing;
 pub mod session_name;

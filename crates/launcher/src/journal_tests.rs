@@ -195,12 +195,125 @@ fn a_damaged_journal_is_an_error() {
             "{\"schema_version\":1,\"step\":\"a\",\"step\":\"b\",\"outcome\":\"done\"}\n",
             "line 2 is corrupt",
         ),
-        ("{\"schema_version\":1,\"st", "line 2 is incomplete"),
-        (good.trim_end(), "line 2 is incomplete"),
     ] {
         assert_refused(format!("{good}{tail}").as_bytes(), reason);
     }
     assert_refused(b"\xff\xfe\n", "line 1 is corrupt");
+}
+
+fn seeded(content: &[u8]) -> TestDir {
+    let dir = TestDir::new();
+    private(&dir).publish(FILE, content).unwrap();
+    dir
+}
+
+#[test]
+fn a_last_record_cut_in_the_middle_of_its_write_is_set_aside_on_resume() {
+    let good = line("layout");
+    let last = line("a\u{e7}\u{e3}o");
+    for length in 1..last.len() {
+        let cut = &last.as_bytes()[..length];
+        let content = [good.as_bytes(), cut].concat();
+        let dir = seeded(&content);
+        let folder = private(&dir);
+        assert_eq!(resumable_completed(&folder, FILE).unwrap(), ["layout"]);
+        let error = completed(&folder, FILE).unwrap_err();
+        assert!(
+            error.to_string().contains("line 2 is incomplete"),
+            "{error}"
+        );
+        assert_eq!(fs::read(dir.0.join(FILE)).unwrap(), content);
+
+        done(&folder, "next");
+
+        assert_eq!(completed(&folder, FILE).unwrap(), ["layout", "next"]);
+        let text = fs::read_to_string(dir.0.join(FILE)).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3, "{text}");
+        let kept: serde_json::Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(kept["outcome"], "failed");
+        let exact = std::str::from_utf8(cut)
+            .map_or_else(|_| format!("escaped:{}", cut.escape_ascii()), str::to_owned);
+        assert_eq!(kept["detail"], *exact);
+    }
+}
+
+#[test]
+fn recovery_writes_only_when_a_record_was_cut() {
+    let dir = TestDir::new();
+    recover(&private(&dir), FILE).unwrap();
+    assert!(!dir.0.join(FILE).exists());
+
+    let good = line("layout");
+    let dir = seeded(good.as_bytes());
+    recover(&private(&dir), FILE).unwrap();
+    assert_eq!(fs::read_to_string(dir.0.join(FILE)).unwrap(), good);
+
+    let dir = seeded(b"{\"schema");
+    recover(&private(&dir), FILE).unwrap();
+    assert!(completed(&private(&dir), FILE).unwrap().is_empty());
+}
+
+#[test]
+fn damage_before_a_cut_record_is_still_refused_and_left_unchanged() {
+    for damaged in ["not json\n", "\n", "{\"schema_version\":2}\n"] {
+        let content = format!("{damaged}{}{{\"schema_ver", line("layout"));
+        assert_refused(content.as_bytes(), "line 1 ");
+        let dir = seeded(content.as_bytes());
+        for error in [
+            resumable_completed(&private(&dir), FILE).unwrap_err(),
+            recover(&private(&dir), FILE).unwrap_err(),
+        ] {
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{error}");
+        }
+        assert_eq!(fs::read_to_string(dir.0.join(FILE)).unwrap(), content);
+    }
+}
+
+#[test]
+fn a_cut_record_that_cannot_be_set_aside_stays_in_the_journal() {
+    let content = line("layout") + "{\"schema_version\":1,\"step\":\"sh";
+    let dir = seeded(content.as_bytes());
+    let folder = private(&dir);
+    PARTIAL_WRITE_FAILURE.set(Some(io::Error::from(io::ErrorKind::StorageFull)));
+
+    let error = Locked::open(&folder, FILE).map(drop).unwrap_err();
+
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull, "{error}");
+    assert_eq!(fs::read_to_string(dir.0.join(FILE)).unwrap(), content);
+    done(&folder, "shortcuts");
+    assert_eq!(completed(&folder, FILE).unwrap(), ["layout", "shortcuts"]);
+}
+
+#[test]
+fn a_locked_journal_answers_every_question_from_the_state_it_was_opened_with() {
+    let dir = TestDir::new();
+    let folder = private(&dir);
+    append(&folder, FILE, "shortcut", Outcome::Done, Some("receipt")).unwrap();
+    append(
+        &folder,
+        FILE,
+        "shortcut",
+        Outcome::Failed,
+        Some("replacing"),
+    )
+    .unwrap();
+    let mut locked = Locked::open(&folder, FILE).unwrap();
+    // A line that reaches the file after the state was read, through the handle with the lock.
+    locked
+        .append_entry("shortcut", Outcome::Done, Some("later"))
+        .unwrap();
+
+    assert_eq!(locked.receipts("shortcut").collect::<Vec<_>>(), ["receipt"]);
+    assert_eq!(latest(&locked, "shortcut"), Some("replacing"));
+    assert_eq!(latest(&locked, "other"), None);
+    drop(locked);
+    let locked = Locked::open(&folder, FILE).unwrap();
+    assert_eq!(latest(&locked, "shortcut"), Some("later"));
+}
+
+fn latest<'a>(locked: &'a Locked, step: &str) -> Option<&'a str> {
+    locked.results(step).next().and_then(|(_, detail)| detail)
 }
 
 #[test]
@@ -350,4 +463,17 @@ fn a_partially_written_line_is_removed_and_the_journal_stays_usable() {
         fs::read_to_string(dir.0.join(FILE)).unwrap(),
         line("layout") + &line("first-run")
     );
+}
+
+#[test]
+fn a_record_cut_inside_a_character_keeps_its_exact_bytes() {
+    let mut kept = Vec::new();
+    for lead in [0xc2, 0xc3] {
+        let dir = seeded(&[b'{', lead]);
+        recover(&private(&dir), FILE).unwrap();
+        let text = fs::read_to_string(dir.0.join(FILE)).unwrap();
+        let line: serde_json::Value = serde_json::from_str(text.trim_end()).unwrap();
+        kept.push(line["detail"].as_str().unwrap().to_owned());
+    }
+    assert_eq!(kept, [r"escaped:{\xc2", r"escaped:{\xc3"]);
 }

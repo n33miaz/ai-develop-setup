@@ -45,6 +45,10 @@ pub trait QueueControl: Send + Sync + 'static {
     fn configured(&self, _: &LocalSession) -> Result<CommonIdV1, ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
+    /// The same id for the daemon's own logs, which have no connection.
+    fn served_id(&self) -> Option<CommonIdV1> {
+        None
+    }
     fn create(&self, _: &LocalSession, _: &CommonIdV1, _: &str) -> Result<(), ApiError> {
         Err(ApiError::QueueNotConfigured)
     }
@@ -722,13 +726,18 @@ impl LocalQueue {
         if self.id != *id {
             return Err(ApiError::QueueNotFound);
         }
-        self.bound.lock().map_err(|_| ApiError::Storage)
+        // A poisoned lock read as `Storage` would be retried forever and never halt the queue.
+        Ok(self.bound.lock().unwrap_or_else(|e| e.into_inner()))
     }
 }
 
 impl QueueControl for LocalQueue {
     fn configured(&self, _: &LocalSession) -> Result<CommonIdV1, ApiError> {
         Ok(self.id.clone())
+    }
+
+    fn served_id(&self) -> Option<CommonIdV1> {
+        Some(self.id.clone())
     }
 
     fn create(&self, _: &LocalSession, id: &CommonIdV1, cause: &str) -> Result<(), ApiError> {
@@ -875,6 +884,11 @@ impl QueueControl for LoggedQueue {
             .clone())
     }
 
+    fn served_id(&self) -> Option<CommonIdV1> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        Some(inner.record.id.clone())
+    }
+
     fn create(&self, _: &LocalSession, id: &CommonIdV1, _: &str) -> Result<(), ApiError> {
         drop(self.lock(id)?);
         Err(ApiError::QueueAlreadyCreated)
@@ -924,6 +938,7 @@ impl QueueControl for LoggedQueue {
                 .and_then(|task| sessions.remove(&task.id)),
             tasks,
             more_tasks,
+            halted: None,
         })
     }
 
@@ -1162,6 +1177,35 @@ pub(crate) mod tests {
             .into_iter()
             .map(|stored| serde_json::to_value(stored.event).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn a_panic_under_the_local_queue_lock_leaves_the_queue_usable() {
+        let folder = Folder::new("queue-unit-panic");
+        let log = folder.log(&Anchor::default());
+        let busy_timeout = std::time::Duration::from_millis(log.busy_timeout_ms().into());
+        let queue = id("queue-unit-panic");
+        let local = LocalQueue::bind_or_pending(
+            Arc::new(Mutex::new(log)),
+            queue.clone(),
+            owner(),
+            busy_timeout,
+        )
+        .unwrap();
+        let token = Token::generate().unwrap();
+        let cause = new_id().unwrap();
+        local.create(&session(&token), &queue, &cause).unwrap();
+
+        std::thread::scope(|scope| {
+            let call = scope.spawn(|| {
+                let _bound = local.lock(&queue);
+                panic!("a queue call that panics");
+            });
+            assert!(call.join().is_err());
+        });
+
+        assert!(local.started_tasks().unwrap().is_empty());
+        assert!(local.dispatch_next(&queue).unwrap().is_none());
     }
 
     #[test]

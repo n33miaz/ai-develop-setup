@@ -121,6 +121,25 @@ def cargo_commands(job):
     return found
 
 
+def status_line_command_is_valid(job):
+    """Require an executable cargo test for the status-line configured-command target."""
+    for words in run_commands(job):
+        while words and ASSIGNMENT.match(words[0]):
+            words = words[1:]
+        if not words or words[0] != "cargo":
+            continue
+        args = words[1:]
+        if args and args[0].startswith("+"):
+            args = args[1:]
+        if not args:
+            continue
+        packages = {args[i + 1] for i in range(1, len(args) - 1) if args[i] == "-p"}
+        targets = {args[i + 1] for i in range(len(args) - 1) if args[i] == "--test"}
+        if "ads-adapter-collectors" in packages and "configured_command" in targets:
+            return args[0] == "test" and "--no-run" not in args
+    return False
+
+
 def missing_windows_cargo(jobs, crates):
     """`(crate, command)` pairs of `crates` that no Windows job lints (`clippy`) or tests (`test`)."""
     found = {
@@ -150,14 +169,29 @@ class WindowsJobLayoutTest(unittest.TestCase):
     def setUp(self):
         _, self.jobs = workflow_jobs(CI)
 
+    def test_status_line_build_step_is_refused(self):
+        job = """    steps:
+      - run: cargo build --locked -p ads-adapter-collectors --test configured_command -j 2
+        """
+        self.assertFalse(status_line_command_is_valid(job))
+
+    def test_status_line_no_run_step_is_refused(self):
+        job = """    steps:
+      - run: cargo test --locked -p ads-adapter-collectors --test configured_command --no-run -j 2
+        """
+        self.assertFalse(status_line_command_is_valid(job))
+
     def test_open_parameter_tests_run_in_the_vault_job(self):
-        moved = {"ads-core", "ads-child-env", "ads-adapter-claude", "ads-adapter-codex", "ads-adapter-antigravity"}
+        moved = {"ads-core", "ads-child-env", "ads-adapter-claude", "ads-adapter-codex", "ads-adapter-antigravity", "ads-adapter-qwen"}
         tested = {
             job: set().union(*(names for command, names in cargo_commands(job_named(self.jobs, job)) if command == "test"))
             for job in ("vault-windows", "pty-windows")
         }
         self.assertLessEqual(moved, tested["vault-windows"])
         self.assertFalse(moved & tested["pty-windows"])
+
+    def test_the_status_line_command_is_tested_on_windows(self):
+        self.assertTrue(status_line_command_is_valid(job_named(self.jobs, "vault-windows")))
 
     def test_small_jobs_share_one_cache_saved_by_one_job(self):
         savers, settings = [], set()

@@ -92,6 +92,10 @@ impl Part {
     }
 }
 
+fn push_utf8(text: &mut Vec<u8>, c: char) {
+    text.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
+}
+
 fn is_name(word: &str) -> bool {
     !word.is_empty()
         && !word.starts_with(|c: char| c.is_ascii_digit())
@@ -687,24 +691,25 @@ impl Lexer {
         // dash has no `$'...'`, so an escaped quote ends the text there.
         self.skipped(end < self.src.len() && !raw.contains(&'\''));
         let mut decoder = Lexer::new(raw, 0, Dialect::Posix, 0, self.nest);
-        let mut text = String::new();
+        // Octal and hexadecimal escapes are bytes, and several may make one character.
+        let mut text = Vec::new();
         while let Some(c) = decoder.peek(0) {
             decoder.pos += 1;
             if c == '\\' {
                 decoder.ansi_c_escape(&mut text);
             } else {
-                text.push(c);
+                push_utf8(&mut text, c);
             }
         }
-        if let Some(nul) = text.find('\0') {
+        if let Some(nul) = text.iter().position(|&b| b == 0) {
             text.truncate(nul);
         }
-        text
+        String::from_utf8_lossy(&text).into_owned()
     }
 
-    fn ansi_c_escape(&mut self, text: &mut String) {
+    fn ansi_c_escape(&mut self, text: &mut Vec<u8>) {
         let Some(next) = self.peek(0) else {
-            text.push('\\');
+            text.push(b'\\');
             return;
         };
         let from = self.pos;
@@ -719,11 +724,19 @@ impl Lexer {
             't' => Some('\t'),
             'v' => Some('\u{b}'),
             '\\' | '\'' | '"' | '?' => Some(next),
-            '0'..='7' => {
-                self.pos -= 1;
-                self.hex_digits(3, 8).and_then(|v| char::from_u32(v & 0xff))
+            '0'..='7' | 'x' => {
+                let byte = if next == 'x' {
+                    self.hex_digits(2, 16)
+                } else {
+                    self.pos -= 1;
+                    self.hex_digits(3, 8)
+                };
+                if let Some(value) = byte {
+                    text.push((value & 0xff) as u8);
+                    return;
+                }
+                None
             }
-            'x' => self.hex_digits(2, 16).and_then(char::from_u32),
             'u' => self.hex_digits(4, 16).and_then(char::from_u32),
             'U' => self.hex_digits(8, 16).and_then(char::from_u32),
             'c' => self.peek(0).map(|k| {
@@ -737,10 +750,12 @@ impl Lexer {
             _ => None,
         };
         match decoded {
-            Some(ch) => text.push(ch),
+            Some(c) => push_utf8(text, c),
             None => {
-                text.push('\\');
-                text.extend(&self.src[from..self.pos]);
+                text.push(b'\\');
+                for &c in &self.src[from..self.pos] {
+                    push_utf8(text, c);
+                }
             }
         }
     }

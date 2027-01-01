@@ -489,16 +489,96 @@ fn a_journal_of_another_plan_is_refused_and_nothing_changes() {
 }
 
 #[test]
-fn an_unfinished_last_line_is_refused_and_nothing_changes() {
+fn a_run_cut_in_the_middle_of_a_record_is_finished_by_the_next_one() {
     let dir = TestDir::new();
     let content = done_line("install_folder") + "{\"schema_version\":1,";
     let root = seeded(&dir, content.as_bytes());
-
-    let error = run_command(true, local_app_data(&dir)).unwrap_err();
-
-    assert!(error.contains("line 2 is incomplete"), "{error}");
+    let preview = run_install_with(
+        false,
+        true,
+        local_app_data(&dir),
+        None,
+        &[],
+        |_| Ok(Vec::new()),
+        Some(ready_probe()),
+    )
+    .unwrap();
+    assert_eq!(preview[0], "install_folder: already_done");
     assert_eq!(journal_text(&root), content);
-    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+
+    let lines = run_command(true, local_app_data(&dir)).unwrap();
+
+    assert_eq!(lines[0], "install_folder: already_done");
+    assert!(lines[1].ends_with(": done"), "{lines:?}");
+    let folder = journal::open(&root).unwrap();
+    let completed = journal::completed(&folder, &config().apply_journal_file).unwrap();
+    assert_eq!(completed.len(), lines.len());
+}
+
+#[test]
+fn a_package_run_cut_in_any_record_is_finished_without_repeating_what_is_on_disk() {
+    let data = TestDir::new();
+    let package = launcher_package(V1, b"launcher one");
+    install(&data, &package).unwrap();
+    let text = journal_text(&root_of(&data));
+    let path = root_of(&data).join(config().apply_journal_file);
+    let mut start = 0;
+    for line in text.split_inclusive('\n') {
+        let cut = &text[..start + line.len() / 2];
+        start += line.len();
+        fs::write(&path, cut).unwrap();
+
+        let lines = install(&data, &package).unwrap();
+
+        for step in ["install_folder", PACKAGE_STEP, LAUNCHER_STEP] {
+            assert!(
+                lines.contains(&format!("{step}: already_done")),
+                "{lines:?}"
+            );
+        }
+        assert_eq!(launcher_records(&data).len(), 1);
+        let dir = journal::open(&root_of(&data)).unwrap();
+        let completed = journal::completed(&dir, &config().apply_journal_file).unwrap();
+        assert_eq!(completed.len(), text.lines().count());
+    }
+}
+
+#[test]
+fn an_activation_whose_record_was_cut_still_enters_the_rollback_history() {
+    const V3: &str = "dev-20300104-0123458";
+    let data = TestDir::new();
+    install(&data, &package_of(V1, b"daemon one")).unwrap();
+    let second = package_of(V2, b"daemon two");
+    install(&data, &second).unwrap();
+    let text = journal_text(&root_of(&data));
+    let path = root_of(&data).join(config().apply_journal_file);
+    fs::write(&path, &text[..text.len() - 10]).unwrap();
+
+    let lines = install(&data, &second).unwrap();
+
+    assert!(lines.contains(&format!("{PACKAGE_STEP}: already_done")));
+    let resumed = journal_text(&root_of(&data));
+    install(&data, &second).unwrap();
+    assert_eq!(journal_text(&root_of(&data)), resumed);
+    install(&data, &package_of(V3, b"daemon three")).unwrap();
+    let dir = journal::open(&root_of(&data)).unwrap();
+    let history =
+        journal::completion_details(&dir, &config().apply_journal_file, PACKAGE_STEP).unwrap();
+    assert_eq!(history, [V1, V2, V3]);
+}
+
+#[test]
+fn an_update_repair_resumes_a_journal_with_a_cut_record() {
+    let data = TestDir::new();
+    install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+    let text = journal_text(&root_of(&data));
+    let path = root_of(&data).join(config().apply_journal_file);
+    fs::write(&path, &text[..text.len() - 10]).unwrap();
+
+    let lines = repair_start(data_env(&data), &[]).unwrap();
+
+    assert_eq!(lines, ["root_launcher: already_done"]);
+    assert_eq!(launcher_records(&data).len(), 1);
 }
 
 #[test]
@@ -773,6 +853,10 @@ fn a_package_changed_after_its_check_keeps_the_previous_version() {
             manifest,
             source: package.0.join("pkg"),
             limits: PACKAGE_LIMITS,
+            journal: FileJournal {
+                folder: root_of(&data),
+                file: config().apply_journal_file,
+            },
         },
         FolderRunner::default(),
     );
@@ -1451,4 +1535,467 @@ fn a_failed_removal_is_retried_but_a_later_user_deletion_stays() {
             assert_eq!(crate::doctor::target_present(&target), Some(true));
         }
     }
+}
+
+/// An installation with one recorded shortcut, and what a repair of it needs.
+#[cfg(windows)]
+struct ShortcutInstall {
+    data: TestDir,
+    link: crate::shortcuts::Shortcut,
+    file: String,
+}
+
+#[cfg(windows)]
+impl ShortcutInstall {
+    fn new() -> Self {
+        let data = TestDir::new();
+        for folder in ["roaming", "home"] {
+            fs::create_dir(data_of(&data).join(folder)).unwrap();
+        }
+        install(&data, &launcher_package(V1, b"launcher one")).unwrap();
+        let user = |name: &str| Some(data_of(&data).join(name).into_os_string());
+        let plan = crate::plan::configured_shortcuts(root_of(&data), user("roaming"), user("home"));
+        let link = plan.unwrap().unwrap().shortcuts.remove(0);
+        let installed = Self {
+            data,
+            link,
+            file: config().apply_journal_file,
+        };
+        installed.create().unwrap();
+        installed
+    }
+
+    fn create(&self) -> Result<Outcome, crate::shortcuts::win::StepError> {
+        let dir = journal::open(&root_of(&self.data)).unwrap();
+        crate::shortcuts::win::apply(&self.link, &dir, &self.file)
+    }
+
+    fn repair(&self) -> Result<Vec<String>, String> {
+        let user = |name: &str| Some(data_of(&self.data).join(name).into_os_string());
+        repair_start(
+            UserEnv {
+                local_app_data: Some(data_of(&self.data).into_os_string()),
+                app_data: user("roaming"),
+                user_profile: user("home"),
+            },
+            &[],
+        )
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_repair_stopped_right_after_the_creation_failed_is_finished_by_the_next_one() {
+    let installed = ShortcutInstall::new();
+    let step = installed.link.step_id();
+    // The replacement removed the shortcut, its creation failed, and the process stopped.
+    let dir = journal::open(&root_of(&installed.data)).unwrap();
+    let failed = Outcome::Failed;
+    journal::append(&dir, &installed.file, &step, failed, Some(REPLACING)).unwrap();
+    fs::remove_file(&installed.link.path).unwrap();
+    crate::shortcuts::win::WRITE_FAILURE.set(true);
+    installed.create().unwrap_err();
+    assert!(!installed.link.path.exists());
+
+    assert_eq!(installed.repair().unwrap(), [format!("{step}: done")]);
+
+    assert!(installed.link.path.is_file());
+    fs::remove_file(&installed.link.path).unwrap();
+    assert!(installed.repair().unwrap().is_empty());
+    assert!(!installed.link.path.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_repair_records_a_shortcut_whose_record_was_cut_and_respects_a_later_deletion() {
+    let installed = ShortcutInstall::new();
+    let step = installed.link.step_id();
+    let dir = journal::open(&root_of(&installed.data)).unwrap();
+    let failed = Outcome::Failed;
+    journal::append(&dir, &installed.file, &step, failed, Some(REPLACING)).unwrap();
+    fs::remove_file(&installed.link.path).unwrap();
+    installed.create().unwrap();
+    let text = journal_text(&root_of(&installed.data));
+    fs::write(
+        root_of(&installed.data).join(&installed.file),
+        &text[..text.len() - 10],
+    )
+    .unwrap();
+
+    let lines = installed.repair().unwrap();
+
+    assert_eq!(lines, [format!("{step}: already_done")]);
+    assert!(installed.repair().unwrap().is_empty());
+    fs::remove_file(&installed.link.path).unwrap();
+    assert!(installed.repair().unwrap().is_empty());
+    assert!(!installed.link.path.exists());
+}
+
+#[test]
+fn an_interrupted_activation_stays_in_the_history_when_a_newer_package_resumes() {
+    let data = TestDir::new();
+    install(&data, &package_of(V1, b"daemon one")).unwrap();
+    install(&data, &package_of(V2, b"daemon two")).unwrap();
+    // The pointer moved to the second version, but its journal line was never written.
+    let text = journal_text(&root_of(&data));
+    let kept: String = text
+        .lines()
+        .filter(|line| !(line.contains(PACKAGE_STEP) && line.contains(V2)))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(root_of(&data).join(config().apply_journal_file), kept).unwrap();
+
+    let third = "dev-20300104-0123458";
+    install(&data, &package_of(third, b"daemon three")).unwrap();
+
+    let dir = journal::open(&root_of(&data)).unwrap();
+    let history =
+        journal::completion_details(&dir, &config().apply_journal_file, PACKAGE_STEP).unwrap();
+    assert_eq!(history, [V1, V2, third]);
+}
+
+/// Drops the last record of the journal, as a stop before that line was started leaves it.
+#[cfg(windows)]
+fn drop_last_record(installed: &ShortcutInstall) {
+    let text = journal_text(&root_of(&installed.data));
+    let end = text.trim_end().rfind('\n').unwrap() + 1;
+    assert!(text[end..].contains(&installed.link.step_id()), "{text}");
+    fs::write(root_of(&installed.data).join(&installed.file), &text[..end]).unwrap();
+}
+
+#[cfg(windows)]
+impl ShortcutInstall {
+    fn env_with(&self, app_data: &str) -> UserEnv {
+        let user = |name: &str| Some(data_of(&self.data).join(name).into_os_string());
+        UserEnv {
+            local_app_data: Some(data_of(&self.data).into_os_string()),
+            app_data: user(app_data),
+            user_profile: user("home"),
+        }
+    }
+
+    fn assert_uninstall_removes_the_shortcut(&self) {
+        let env = self.env_with("roaming");
+        let report = crate::uninstall_apply::run_command(true, env, &[]).unwrap();
+        let step = self.link.step_id();
+        let item = report.items.iter().find(|item| item.id == step);
+        let item = item.unwrap_or_else(|| panic!("not reported: {report:?}"));
+        assert_eq!(item.status, crate::uninstall_apply::Status::Removed);
+        assert!(!self.link.path.exists());
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn an_uninstall_removes_a_shortcut_that_was_announced_but_not_confirmed() {
+    let installed = ShortcutInstall::new();
+    drop_last_record(&installed);
+
+    installed.assert_uninstall_removes_the_shortcut();
+}
+
+#[cfg(windows)]
+#[test]
+fn an_uninstall_removes_an_unconfirmed_replacement_of_a_shortcut() {
+    let installed = ShortcutInstall::new();
+    let step = installed.link.step_id();
+    let dir = journal::open(&root_of(&installed.data)).unwrap();
+    let failed = Outcome::Failed;
+    journal::append(&dir, &installed.file, &step, failed, Some(REPLACING)).unwrap();
+    fs::remove_file(&installed.link.path).unwrap();
+    installed.create().unwrap();
+    drop_last_record(&installed);
+
+    installed.assert_uninstall_removes_the_shortcut();
+}
+
+#[cfg(windows)]
+#[test]
+fn an_uninstall_removes_a_shortcut_whose_replacement_could_not_remove_it() {
+    let installed = ShortcutInstall::new();
+    let step = installed.link.step_id();
+    let dir = journal::open(&root_of(&installed.data)).unwrap();
+    let failed = Outcome::Failed;
+    journal::append(&dir, &installed.file, &step, failed, Some("access denied")).unwrap();
+
+    installed.assert_uninstall_removes_the_shortcut();
+}
+
+#[cfg(windows)]
+#[test]
+fn a_repair_does_not_move_an_interrupted_replacement_to_another_folder() {
+    let installed = ShortcutInstall::new();
+    let step = installed.link.step_id();
+    fs::create_dir(data_of(&installed.data).join("other")).unwrap();
+    let dir = journal::open(&root_of(&installed.data)).unwrap();
+    let failed = Outcome::Failed;
+    journal::append(&dir, &installed.file, &step, failed, Some(REPLACING)).unwrap();
+    fs::remove_file(&installed.link.path).unwrap();
+
+    let lines = repair_start(installed.env_with("other"), &[]).unwrap();
+
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(!data_of(&installed.data).join("other/Microsoft").exists());
+    assert_eq!(installed.repair().unwrap(), [format!("{step}: done")]);
+}
+
+/// With a shortcut in two profile folders, only the one being replaced is created again.
+#[cfg(windows)]
+#[test]
+fn a_replacement_belongs_to_the_folder_it_started_in() {
+    let installed = ShortcutInstall::new();
+    let step = installed.link.step_id();
+    fs::create_dir(data_of(&installed.data).join("other")).unwrap();
+    let env = installed.env_with("other");
+    let plan =
+        crate::plan::configured_shortcuts(root_of(&installed.data), env.app_data, env.user_profile);
+    let other = plan.unwrap().unwrap().shortcuts.remove(0);
+    let dir = journal::open(&root_of(&installed.data)).unwrap();
+    crate::shortcuts::win::apply(&other, &dir, &installed.file).unwrap();
+    // The first one points nowhere, and its replacement stops after the removal.
+    fs::remove_file(&installed.link.path).unwrap();
+    let mut broken = installed.link.clone();
+    broken.target = root_of(&installed.data).join("gone.exe");
+    crate::shortcuts::win::apply(&broken, &dir, &installed.file).unwrap();
+    crate::shortcuts::win::WRITE_FAILURE.set(true);
+    installed.repair().unwrap_err();
+    assert!(!installed.link.path.exists());
+    fs::remove_file(&other.path).unwrap();
+
+    let lines = repair_start(installed.env_with("other"), &[]).unwrap();
+
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(!other.path.exists());
+    assert_eq!(installed.repair().unwrap(), [format!("{step}: done")]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_repair_reports_an_unconfirmed_shortcut_that_cannot_be_read() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let installed = ShortcutInstall::new();
+    drop_last_record(&installed);
+    let held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&installed.link.path)
+        .unwrap();
+
+    let error = installed.repair().unwrap_err();
+
+    assert!(error.contains(&installed.link.step_id()), "{error}");
+    drop(held);
+    let step = installed.link.step_id();
+    assert_eq!(
+        installed.repair().unwrap(),
+        [format!("{step}: already_done")]
+    );
+}
+
+fn history(data: &TestDir) -> Vec<String> {
+    let dir = journal::open(&root_of(data)).unwrap();
+    journal::completion_details(&dir, &config().apply_journal_file, PACKAGE_STEP).unwrap()
+}
+
+const V3: &str = "dev-20300104-0123458";
+
+#[test]
+fn a_concurrent_install_cannot_enter_between_the_history_and_the_switch() {
+    let data = std::rc::Rc::new(TestDir::new());
+    install(&data, &package_of(V1, b"daemon one")).unwrap();
+    let (shared, second) = (data.clone(), package_of(V2, b"daemon two"));
+    let concurrent = std::rc::Rc::new(std::cell::Cell::new(false));
+    let succeeded = concurrent.clone();
+    AFTER_CURRENT_READ.set(Some(Box::new(move || {
+        succeeded.set(install(&shared, &second).is_ok());
+    })));
+
+    install(&data, &package_of(V3, b"daemon three")).unwrap();
+
+    assert!(!concurrent.get(), "the second install must be refused");
+    assert_eq!(history(&data), [V1, V3]);
+}
+
+#[test]
+fn a_current_version_with_a_pending_receipt_stays_in_the_history() {
+    let data = TestDir::new();
+    install(&data, &package_of(V1, b"daemon one")).unwrap();
+    install(&data, &package_of(V2, b"daemon two")).unwrap();
+    // The pointer moved, but neither the receipt was finalized nor the journal line written.
+    let versions = root_of(&data).join(config().versions_dir_name);
+    fs::rename(
+        versions.join(format!(".{V2}.receipt")),
+        versions.join(format!(".{V2}.pending")),
+    )
+    .unwrap();
+    let text = journal_text(&root_of(&data));
+    let kept: String = text
+        .lines()
+        .filter(|line| !(line.contains(PACKAGE_STEP) && line.contains(V2)))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    fs::write(root_of(&data).join(config().apply_journal_file), kept).unwrap();
+
+    install(&data, &package_of(V3, b"daemon three")).unwrap();
+
+    assert_eq!(history(&data), [V1, V2, V3]);
+    product(&data).check_installed(V2).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn an_install_stops_when_the_current_version_may_not_be_read() {
+    let data = TestDir::new();
+    install(&data, &package_of(V1, b"daemon one")).unwrap();
+    let file = root_of(&data)
+        .join(config().versions_dir_name)
+        .join(V1)
+        .join("bin")
+        .join("daemon");
+    let account = std::env::var("USERNAME").unwrap();
+    let icacls = |args: &[&str]| {
+        let mut command = std::process::Command::new("icacls");
+        assert!(
+            command
+                .arg(&file)
+                .args(args)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+    };
+    icacls(&["/deny", &format!("{account}:(RD)")]);
+
+    let result = install(&data, &package_of(V2, b"daemon two"));
+
+    icacls(&["/remove:d", &account]);
+    let error = result.unwrap_err();
+    assert!(error.contains("cannot be checked"), "{error}");
+    assert_eq!(product(&data).current_version().unwrap().unwrap(), V1);
+}
+
+#[cfg(windows)]
+impl ShortcutInstall {
+    fn link_in(&self, app_data: &str) -> crate::shortcuts::Shortcut {
+        let folder = data_of(&self.data).join(app_data);
+        if !folder.exists() {
+            fs::create_dir(folder).unwrap();
+        }
+        let env = self.env_with(app_data);
+        let root = root_of(&self.data);
+        let plan = crate::plan::configured_shortcuts(root, env.app_data, env.user_profile);
+        plan.unwrap().unwrap().shortcuts.remove(0)
+    }
+
+    fn apply_link(&self, link: &crate::shortcuts::Shortcut) {
+        let dir = journal::open(&root_of(&self.data)).unwrap();
+        crate::shortcuts::win::apply(link, &dir, &self.file).unwrap();
+    }
+
+    /// What a replacement stopped between the removal and the creation leaves.
+    fn interrupt_replacement(&self, link: &crate::shortcuts::Shortcut) {
+        let dir = journal::open(&root_of(&self.data)).unwrap();
+        let marker = crate::shortcuts::win::replacement_marker(link).unwrap();
+        let (step, outcome) = (link.step_id(), Outcome::Failed);
+        journal::append(&dir, &self.file, &step, outcome, Some(&marker)).unwrap();
+        fs::remove_file(&link.path).unwrap();
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_shortcut_created_elsewhere_keeps_the_interrupted_replacement() {
+    let installed = ShortcutInstall::new();
+    installed.interrupt_replacement(&installed.link);
+    installed.apply_link(&installed.link_in("other"));
+
+    let step = installed.link.step_id();
+    assert_eq!(installed.repair().unwrap(), [format!("{step}: done")]);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_replacement_of_unknown_destination_is_not_recreated() {
+    let installed = ShortcutInstall::new();
+    let step = installed.link.step_id();
+    // Receipts and markers of earlier versions name no destination.
+    let path = root_of(&installed.data).join(&installed.file);
+    let text: String = journal_text(&root_of(&installed.data))
+        .lines()
+        .map(|line| {
+            let mut entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            if entry["step"] == step.as_str()
+                && let Some(detail) = entry["detail"].as_str()
+            {
+                let short: Vec<&str> = detail.splitn(6, ':').take(5).collect();
+                entry["detail"] = short.join(":").into();
+            }
+            format!("{entry}\n")
+        })
+        .collect();
+    fs::write(path, text).unwrap();
+    let dir = journal::open(&root_of(&installed.data)).unwrap();
+    let failed = Outcome::Failed;
+    journal::append(&dir, &installed.file, &step, failed, Some(REPLACING)).unwrap();
+    fs::remove_file(&installed.link.path).unwrap();
+    let other = installed.link_in("other");
+
+    let lines = repair_start(installed.env_with("other"), &[]).unwrap();
+
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(!other.path.exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_folder_named_like_the_announcement_keeps_the_receipt() {
+    let installed = ShortcutInstall::new();
+    let link = installed.link_in("creating shortcut files");
+    installed.apply_link(&link);
+    installed.interrupt_replacement(&link);
+    installed.apply_link(&link);
+    drop_last_record(&installed);
+
+    let dir = journal::open(&root_of(&installed.data)).unwrap();
+    let outcome = crate::shortcuts::win::apply(&link, &dir, &installed.file).unwrap();
+
+    assert_eq!(outcome, Outcome::AlreadyDone);
+}
+
+#[cfg(windows)]
+#[test]
+fn an_announcement_elsewhere_does_not_read_the_file_of_this_profile() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let installed = ShortcutInstall::new();
+    drop_last_record(&installed);
+    let other = installed.link_in("other");
+    fs::create_dir_all(other.path.parent().unwrap()).unwrap();
+    fs::write(&other.path, b"a file of the user").unwrap();
+    let _held = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(&other.path)
+        .unwrap();
+
+    let lines = repair_start(installed.env_with("other"), &[]).unwrap();
+
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn an_uninstall_of_another_profile_reports_the_shortcut_left_behind() {
+    let installed = ShortcutInstall::new();
+    drop_last_record(&installed);
+    installed.link_in("other");
+    let env = installed.env_with("other");
+
+    let report = crate::uninstall_apply::run_command(true, env, &[]).unwrap();
+
+    let step = installed.link.step_id();
+    let item = report.items.iter().find(|item| item.id == step).unwrap();
+    assert_eq!(item.status, crate::uninstall_apply::Status::Blocked);
+    assert!(installed.link.path.exists());
+    installed.assert_uninstall_removes_the_shortcut();
 }

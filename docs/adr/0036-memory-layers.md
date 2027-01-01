@@ -1,6 +1,6 @@
 # 0036. Memory layers: one source per kind of information
 
-Status: proposta. Complementa a [ADR 0027](0027-session-handoff.md) e a [ADR 0031](0031-managed-instructions-block-exception.md).
+Status: aceita em 01/01/2027. Complementa a [ADR 0027](0027-session-handoff.md) e a [ADR 0031](0031-managed-instructions-block-exception.md). Ainda não implementado: o agendamento da conferência semanal (`health_check_days`); a chamada de `isolation_violations` sobre o armazenamento, que só os testes fazem; e a contagem semanal da seção "Medição". O comando `ads-memory health` roda sob demanda e não conta logs, porque o programa não os tem.
 
 ## Contexto
 

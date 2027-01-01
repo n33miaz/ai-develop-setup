@@ -14,7 +14,8 @@ fn request<'a>(id: &'a str, acknowledged: &'a [String]) -> EnableRequest<'a> {
         id,
         wants_enabled: true,
         tool_is_claude: true,
-        restricted_profile: false,
+        work_folders: &["C:/work/repo"],
+        restricted_folders: &[],
         scan: ScanOutcome::Safe {
             integration: id.into(),
             version: "1.0.0".into(),
@@ -45,7 +46,9 @@ fn every_integration_states_its_telemetry_before_enabling() {
         assert_eq!(
             decide(&registry, &request(&item.id, &disclosures)),
             Decision::Enable {
-                disclosures: disclosures.clone()
+                version: "1.0.0".into(),
+                disclosures: disclosures.clone(),
+                env: item.telemetry_off_env.clone()
             }
         );
     }

@@ -7,6 +7,7 @@ use std::{
     ops::Range,
 };
 
+use ads_contracts::RecordQueueTaskV3;
 use serde::{Deserialize, Deserializer, de};
 
 use super::{
@@ -15,6 +16,7 @@ use super::{
 };
 use crate::cli_login::{is_config_dir, is_credential_file};
 use crate::gate::AbsPath;
+use crate::timestamp::epoch_seconds;
 
 pub const DEFAULT_SCAN_POLICY: &str = include_str!("../../../../defaults/graph-scan.toml");
 
@@ -64,7 +66,8 @@ impl ScanPolicy {
         toml::from_str(input)
     }
 
-    fn is_secret(&self, name: &str) -> bool {
+    /// Whether a file or folder of this name stays out of the scan.
+    pub fn is_secret(&self, name: &str) -> bool {
         let name = name.to_lowercase();
         let extension = name.rsplit_once('.').map(|(_, extension)| extension);
         SECRET_NAMES.contains(&name.as_str())
@@ -110,8 +113,14 @@ pub struct Place<'a> {
 }
 
 impl Place<'_> {
-    fn is_cli_root(&self) -> bool {
+    /// Whether the root is a folder of an AI CLI, by its path alone.
+    pub fn is_cli_root(&self) -> bool {
         self.root.components().iter().any(|c| is_config_dir(c)) || self.in_profile("")
+    }
+
+    /// Whether one of the two roots is the other or is inside it.
+    pub fn overlaps(&self, other: &Place<'_>) -> bool {
+        self.root.is_loosely_within(other.root) || other.root.is_loosely_within(self.root)
     }
 
     fn in_profile(&self, path: &str) -> bool {
@@ -187,6 +196,9 @@ enum Cited {
     File(String),
     Name(String),
     Github(String),
+    /// A `[[name]]` of a memory page, until the name is matched to a page.
+    Wiki(String),
+    Memory(String),
 }
 
 /// The first `limit` citations of one file and how many came after them.
@@ -202,8 +214,25 @@ impl Citations {
     pub(super) fn files(&self) -> impl Iterator<Item = (LinkKind, &str)> {
         self.kept.iter().filter_map(|(kind, cited)| match cited {
             Cited::File(path) => Some((*kind, path.as_str())),
-            Cited::Name(_) | Cited::Github(_) => None,
+            Cited::Name(_) | Cited::Github(_) | Cited::Wiki(_) | Cited::Memory(_) => None,
         })
+    }
+
+    fn references(&self) -> Vec<Reference<'_>> {
+        self.kept
+            .iter()
+            .map(|(kind, cited)| Reference {
+                kind: *kind,
+                target: match cited {
+                    Cited::File(path) => Target::File(path),
+                    Cited::Name(name) => Target::FileName(name),
+                    Cited::Github(id) => Target::Github(id),
+                    Cited::Memory(path) => Target::Memory(path),
+                    // A name no single page has is not a path: it stays unresolved.
+                    Cited::Wiki(_) => Target::Memory(""),
+                },
+            })
+            .collect()
     }
 
     fn add(&mut self, cited: Option<(LinkKind, Cited)>) {
@@ -221,33 +250,107 @@ struct Found {
     date: Option<i64>,
     size: Option<u64>,
     cited: Citations,
+    /// The `name` in the front matter of a memory page.
+    title: Option<String>,
+}
+
+/// A folder of agent memory pages. The caller keeps it apart from the workspace,
+/// whose opaque folders do not apply to it.
+#[derive(Clone, Copy)]
+pub struct MemoryStore<'a> {
+    pub place: Place<'a>,
+    pub tree: &'a dyn Tree,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Content {
+    Workspace,
+    Memory,
 }
 
 pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &dyn Tree) -> Scan {
+    scan_with_memory(policy, rules, place, tree, None)
+}
+
+/// [`scan`] plus the pages of a memory store, under the same rules and with its
+/// own `max_entries`. Pages come after the workspace under the node limit.
+pub fn scan_with_memory(
+    policy: &GraphPolicy,
+    rules: &ScanPolicy,
+    place: Place<'_>,
+    tree: &dyn Tree,
+    memory: Option<MemoryStore<'_>>,
+) -> Scan {
+    scan_with_tasks(policy, rules, place, tree, memory, &QueueTasks::default())
+}
+
+/// A list of `record.queue-task.v3`, as the scan takes it.
+#[derive(Debug, Default)]
+pub struct QueueTasks(Vec<RecordQueueTaskV3>);
+
+impl QueueTasks {
+    /// The error has only the position: its full message may quote a private title.
+    pub fn from_json(text: &str) -> Result<Self, String> {
+        serde_json::from_str(text).map(Self).map_err(|error| {
+            let (line, column) = (error.line(), error.column());
+            format!("not a list of queue task records, at line {line} column {column}")
+        })
+    }
+}
+
+/// [`scan_with_memory`] plus the tasks of the queue, which come after the pages
+/// under the node limit. A task is dated by its creation; its title is read for
+/// citations, as text at the workspace root, and does not go into the graph.
+pub fn scan_with_tasks(
+    policy: &GraphPolicy,
+    rules: &ScanPolicy,
+    place: Place<'_>,
+    tree: &dyn Tree,
+    memory: Option<MemoryStore<'_>>,
+    tasks: &QueueTasks,
+) -> Scan {
+    let tasks = &tasks.0;
     let mut skipped = Skipped::default();
-    let found = walk(policy, rules, place, tree, &mut skipped);
-    let references: Vec<Vec<Reference<'_>>> = found
+    let found = walk(policy, rules, place, tree, Content::Workspace, &mut skipped);
+    let mut pages = memory.map_or_else(Vec::new, |store| {
+        let content = Content::Memory;
+        walk(
+            policy,
+            rules,
+            store.place,
+            store.tree,
+            content,
+            &mut skipped,
+        )
+    });
+    // A page is a text file; other files and folders are not nodes.
+    pages.retain(|file| {
+        let name = file.path.rsplit('/').next().unwrap_or_default();
+        !file.is_folder && rules.is_text(name)
+    });
+    point_at_pages(&mut pages);
+    let titles: Vec<Citations> = tasks
         .iter()
-        .map(|file| {
-            file.cited
-                .kept
-                .iter()
-                .map(|(kind, cited)| Reference {
-                    kind: *kind,
-                    target: match cited {
-                        Cited::File(path) => Target::File(path),
-                        Cited::Name(name) => Target::FileName(name),
-                        Cited::Github(id) => Target::Github(id),
-                    },
-                })
-                .collect()
+        .map(|task| {
+            let title = task.title.as_ref().map_or("", |title| title.as_str());
+            let limit = policy.limits.max_references_per_entry;
+            citations("", title, limit, Content::Workspace)
         })
         .collect();
-    let entries: Vec<Entry<'_>> = found
+    let references: Vec<Vec<Reference<'_>>> = found
         .iter()
+        .chain(&pages)
+        .map(|file| file.cited.references())
+        .chain(titles.iter().map(Citations::references))
+        .collect();
+    let mut entries: Vec<Entry<'_>> = found
+        .iter()
+        .chain(&pages)
         .zip(&references)
-        .map(|(file, references)| Entry {
+        .enumerate()
+        .map(|(position, (file, references))| Entry {
             source: match file.is_folder {
+                _ if position >= found.len() => Source::Memory { path: &file.path },
                 true => Source::Folder { path: &file.path },
                 false => Source::File {
                     path: &file.path,
@@ -259,10 +362,28 @@ pub fn scan(policy: &GraphPolicy, rules: &ScanPolicy, place: Place<'_>, tree: &d
             references,
         })
         .collect();
+    let task_references = &references[entries.len()..];
+    entries.extend(
+        tasks
+            .iter()
+            .zip(task_references)
+            .map(|(task, references)| Entry {
+                source: Source::Task {
+                    id: task.id.as_str(),
+                    path: None,
+                },
+                date: epoch_seconds(task.created_at.as_str()),
+                size: None,
+                references,
+            }),
+    );
+    let over = found.iter().chain(&pages).map(|file| &file.cited);
     Scan {
         graph: build_counted(
             policy,
-            entries.iter().zip(found.iter().map(|file| file.cited.over)),
+            entries
+                .iter()
+                .zip(over.chain(&titles).map(|cited| cited.over)),
         ),
         skipped,
     }
@@ -273,6 +394,7 @@ fn walk(
     rules: &ScanPolicy,
     place: Place<'_>,
     tree: &dyn Tree,
+    kind: Content,
     skipped: &mut Skipped,
 ) -> Vec<Found> {
     let mut found = Vec::new();
@@ -315,6 +437,7 @@ fn walk(
                 date: None,
                 size: None,
                 cited: Citations::default(),
+                title: None,
             });
         }
         listed.sort_by(|a, b| a.name.cmp(&b.name));
@@ -347,8 +470,10 @@ fn walk(
                 date: item.date,
                 size: item.size,
                 cited: Citations::default(),
+                title: None,
             };
-            if matches!(scoped, ScopedPath::Opaque { .. }) {
+            // Opaque folders are of the workspace; a memory page is judged by the other rules.
+            if kind == Content::Workspace && matches!(scoped, ScopedPath::Opaque { .. }) {
                 // Handed to the builder as is: it collapses into the opaque node.
                 found.push(file);
                 continue;
@@ -373,7 +498,10 @@ fn walk(
                 match tree.read(&file.path, rules.max_file_bytes) {
                     Some(text) => {
                         let limit = policy.limits.max_references_per_entry;
-                        file.cited = references(&file.path, &text, limit);
+                        file.cited = citations(&file.path, &text, limit, kind);
+                        if kind == Content::Memory {
+                            file.title = front_matter_name(&text);
+                        }
                     }
                     None => skipped.unreadable += 1,
                 }
@@ -506,9 +634,79 @@ fn without_tabs(line: &str) -> Cow<'_, str> {
     Cow::Owned(spaced)
 }
 
+/// Points the links of memory pages at other pages: a Markdown link by its path,
+/// a `[[name]]` by the file stem or front matter name that only one page has.
+/// Cited paths and names still point at the workspace.
+fn point_at_pages(pages: &mut [Found]) {
+    let mut names: HashMap<String, Option<String>> = HashMap::new();
+    for page in pages.iter() {
+        let file = page.path.rsplit('/').next().unwrap_or_default();
+        let stem = file.rsplit_once('.').map_or(file, |(stem, _)| stem);
+        for name in [Some(stem), page.title.as_deref()].into_iter().flatten() {
+            names
+                .entry(name.to_owned())
+                .and_modify(|known| {
+                    if known.as_deref() != Some(page.path.as_str()) {
+                        *known = None;
+                    }
+                })
+                .or_insert_with(|| Some(page.path.clone()));
+        }
+    }
+    for (kind, cited) in pages.iter_mut().flat_map(|page| &mut page.cited.kept) {
+        match cited {
+            Cited::File(path) if *kind == LinkKind::Link => {
+                *cited = Cited::Memory(std::mem::take(path));
+            }
+            Cited::Wiki(name) => {
+                if let Some(Some(path)) = names.get(name.as_str()) {
+                    *cited = Cited::Memory(path.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn front_matter_name(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    lines.next().filter(|line| line.trim_end() == "---")?;
+    let mut header = Vec::new();
+    loop {
+        match lines.next()? {
+            line if line.trim_end() == "---" => break,
+            line => header.push(line),
+        }
+    }
+    let name = header
+        .into_iter()
+        .find_map(|line| line.strip_prefix("name:"))?
+        .trim()
+        .trim_matches(['"', '\'']);
+    (!name.is_empty()).then(|| name.to_owned())
+}
+
+/// The `[[name]]` links of a line of prose, without their alias or section.
+fn wiki(prose: &str, cited: &mut Citations) {
+    for after in prose.split("[[").skip(1) {
+        let Some((inside, _)) = after.split_once("]]") else {
+            continue;
+        };
+        let name = inside.split(['|', '#']).next().unwrap_or_default().trim();
+        if !name.is_empty() {
+            cited.add(Some((LinkKind::Link, Cited::Wiki(name.to_owned()))));
+        }
+    }
+}
+
 /// Markdown links, cited paths and names, and pull request or issue mentions.
 /// Fenced code blocks are examples, not citations.
 pub(super) fn references(source: &str, text: &str, limit: usize) -> Citations {
+    citations(source, text, limit, Content::Workspace)
+}
+
+/// [`references`], with the `[[name]]` links when the text is a memory page.
+fn citations(source: &str, text: &str, limit: usize, kind: Content) -> Citations {
     let mut cited = Citations {
         limit,
         ..Citations::default()
@@ -530,6 +728,9 @@ pub(super) fn references(source: &str, text: &str, limit: usize) -> Citations {
             continue;
         }
         let prose = without_code(line, |span| cited.add(code_span(span)));
+        if kind == Content::Memory {
+            wiki(&prose, &mut cited);
+        }
         let mut rest = prose.as_str();
         while let Some((before, after)) = rest.split_once("](") {
             plain(before, &mut cited);

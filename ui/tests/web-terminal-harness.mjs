@@ -5,6 +5,8 @@ import { stripVTControlCharacters } from 'node:util'
 const capturedErrorCharacters = 64 * 1024
 const reportedErrorLines = 20
 const reportedErrorCharacters = 4000
+// Time a process has to end after each stop signal.
+const defaultStopTimeoutMs = 5000
 // Failure messages end up in public logs: no links and nothing as long as a run token.
 const secrets = /[a-z][a-z0-9+.-]{0,30}:\/\/\S+|[\w-]{43,}/gi
 
@@ -41,7 +43,7 @@ export async function until(check, message, attempts = 150) {
   throw new Error(`${message}: ${cause.message}`, { cause })
 }
 
-export async function withTestProcesses(run) {
+export async function withTestProcesses(run, stopTimeoutMs = defaultStopTimeoutMs) {
   const children = []
   function start(program, args, options = {}) {
     let child
@@ -102,16 +104,36 @@ export async function withTestProcesses(run) {
   try {
     return await run(start)
   } finally {
-    for (const child of children.reverse()) await stop(child)
+    // One process that does not exit must not leave the others running.
+    let failed
+    for (const child of children.reverse()) {
+      await stop(child, stopTimeoutMs).catch((error) => (failed ??= error))
+    }
+    if (failed) throw failed
   }
 }
 
-export async function stop(child) {
+export async function stop(child, timeoutMs = defaultStopTimeoutMs) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return
-  await new Promise((done) => {
-    child.once('exit', done)
-    child.kill()
+  let onExit
+  const exited = new Promise((done) => {
+    onExit = () => done(true)
+    child.once('exit', onExit)
   })
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    child.kill(signal)
+    let timer
+    const expired = new Promise((done) => (timer = setTimeout(done, timeoutMs, false)))
+    const ended = await Promise.race([exited, expired])
+    clearTimeout(timer)
+    if (ended) return
+  }
+  // Let go of the process and its pipes so that the run can still end with this failure.
+  child.removeListener('exit', onExit)
+  child.unref()
+  child.stdout?.destroy()
+  child.stderr?.destroy()
+  throw new Error('Test process did not exit')
 }
 
 export function cdpRequests(ws, timeoutMs = 15000) {

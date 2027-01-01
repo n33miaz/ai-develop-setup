@@ -1,6 +1,6 @@
 # 0039. Daemon readiness check after an update
 
-Status: proposta. Detalha a consulta de saúde depois da troca da [ADR 0015](0015-ci-built-artifact-with-verified-self-update.md).
+Status: aceita em 01/01/2027. Detalha a consulta de saúde depois da troca da [ADR 0015](0015-ci-built-artifact-with-verified-self-update.md). Ainda não implementado: a conferência do commit esperado, pedida pela ADR 0015 (ver "Decisão").
 
 ## Contexto
 

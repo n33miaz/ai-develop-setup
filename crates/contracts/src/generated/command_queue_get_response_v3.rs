@@ -60,6 +60,12 @@ pub struct CommandQueueGetResponseV3Result {
         deserialize_with = "support::present"
     )]
     pub running_session_id: Option<CommonIdV1>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "support::present"
+    )]
+    pub halted: Option<CommandQueueGetResponseV3ResultHalted>,
     pub tasks: CommandQueueGetResponseV3ResultTasks,
     pub more_tasks: bool,
 }
@@ -79,6 +85,80 @@ impl CommandQueueGetResponseV3ResultState {
             Self::Stopped => "stopped",
             Self::Enabled => "enabled",
         }
+    }
+}
+
+/// O núcleo desistiu de repetir um trabalho da fila que falhou; ausente nos demais casos. queue.start aceito tenta de novo, assim como o reinício do núcleo.
+///
+/// `result.halted` in `urn:ads:command:queue.get.response:3`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CommandQueueGetResponseV3ResultHalted {
+    pub stage: CommandQueueGetResponseV3ResultHaltedStage,
+    pub code: CommandQueueGetResponseV3ResultHaltedCode,
+}
+
+/// `dispatch`: a próxima tarefa não é entregue. `recovery`: as tarefas em running do reinício não foram conferidas e nada é entregue.
+///
+/// `result.halted.stage` in `urn:ads:command:queue.get.response:3`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CommandQueueGetResponseV3ResultHaltedStage {
+    #[serde(rename = "dispatch")]
+    Dispatch,
+    #[serde(rename = "recovery")]
+    Recovery,
+}
+
+impl CommandQueueGetResponseV3ResultHaltedStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Dispatch => "dispatch",
+            Self::Recovery => "recovery",
+        }
+    }
+}
+
+/// Código JSON-RPC do último erro.
+///
+/// `result.halted.code` in `urn:ads:command:queue.get.response:3`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(try_from = "i64")]
+pub struct CommandQueueGetResponseV3ResultHaltedCode(i64);
+
+impl CommandQueueGetResponseV3ResultHaltedCode {
+    pub fn new(value: i64) -> Result<Self, ContractError> {
+        if (-32768..=-32000).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(ContractError::new(
+                "CommandQueueGetResponseV3ResultHaltedCode",
+                value.to_string(),
+            ))
+        }
+    }
+
+    pub fn get(self) -> i64 {
+        self.0
+    }
+}
+
+impl TryFrom<i64> for CommandQueueGetResponseV3ResultHaltedCode {
+    type Error = ContractError;
+
+    fn try_from(value: i64) -> Result<Self, ContractError> {
+        Self::new(value)
+    }
+}
+
+impl From<CommandQueueGetResponseV3ResultHaltedCode> for i64 {
+    fn from(value: CommandQueueGetResponseV3ResultHaltedCode) -> i64 {
+        value.0
+    }
+}
+
+impl Serialize for CommandQueueGetResponseV3ResultHaltedCode {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
     }
 }
 

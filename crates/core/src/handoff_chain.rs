@@ -18,6 +18,11 @@ use crate::refusal::{AcceptError, Offer};
 use crate::routing::Route;
 use crate::timestamp::instant_key;
 
+/// Whether two timestamps name the same instant, however their fraction is spelled.
+pub fn same_instant(left: &CommonTimestampV1, right: &CommonTimestampV1) -> bool {
+    instant_key(left.as_str()).is_some_and(|key| instant_key(right.as_str()) == Some(key))
+}
+
 fn next_number(current: u64) -> Option<RecordSessionHandoffV2Number> {
     RecordSessionHandoffV2Number::new(current.checked_add(1)?).ok()
 }
@@ -170,6 +175,41 @@ fn push_validated(
         chain.pop();
     }
     result
+}
+
+/// Place of a session in its chain: its number and the document that opened it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionPosition {
+    pub number: u64,
+    /// `None` only for the first session.
+    pub previous_document_id: Option<CommonIdV1>,
+}
+
+/// Where `session_id` stands in `chain`, after validating the whole chain.
+///
+/// With no handoff yet the session is the first one. `None` means a chain that does not contain the
+/// session, so it is never mistaken for a new lineage.
+pub fn session_position(
+    chain: &[RecordSessionHandoffV2],
+    session_id: &CommonIdV1,
+) -> Result<Option<SessionPosition>, ChainError> {
+    validate_chain(chain)?;
+    let opened = chain
+        .iter()
+        .find(|record| &record.target_session_id == session_id);
+    if let Some(record) = opened {
+        return Ok(Some(SessionPosition {
+            number: record.number.get(),
+            previous_document_id: Some(record.state_document_id.clone()),
+        }));
+    }
+    let first = chain
+        .first()
+        .is_none_or(|record| &record.source_session_id == session_id);
+    Ok(first.then_some(SessionPosition {
+        number: 1,
+        previous_document_id: None,
+    }))
 }
 
 /// Validate a complete chain in order from the first handoff.
