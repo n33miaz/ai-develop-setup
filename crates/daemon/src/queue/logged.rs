@@ -5,10 +5,10 @@ use super::*;
 pub struct LoggedQueue {
     inner: Mutex<Inner>,
 }
-pub(crate) struct Inner {
+pub(super) struct Inner {
     log: Arc<Mutex<EventLog>>,
     busy_timeout: std::time::Duration,
-    pub(crate) record: RecordTaskQueueV1,
+    pub(super) record: RecordTaskQueueV1,
     owner: QueueOwner,
     /// Most tasks `queue.get` lists.
     task_list_limit: TaskListLimit,
@@ -106,7 +106,7 @@ impl LoggedQueue {
         Self::acquire(log, queue_id, owner, Opening::Open(initial_policy))
     }
 
-    pub(crate) fn acquire(
+    pub(super) fn acquire(
         log: Arc<Mutex<EventLog>>,
         queue_id: CommonIdV1,
         owner: QueueOwner,
@@ -202,7 +202,7 @@ impl LoggedQueue {
         Ok(inner)
     }
 
-    pub(crate) fn lock(&self, queue_id: &CommonIdV1) -> Result<MutexGuard<'_, Inner>, ApiError> {
+    pub(super) fn lock(&self, queue_id: &CommonIdV1) -> Result<MutexGuard<'_, Inner>, ApiError> {
         // A panic while holding the lock leaves the state readable; stopping must still work.
         let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.record.id != *queue_id {
@@ -236,7 +236,7 @@ impl Inner {
     }
 
     /// Appends at the next `seq` of the queue stream; the storage refuses a stale one.
-    pub(crate) fn append(
+    pub(super) fn append(
         &mut self,
         kind: &str,
         by_device: bool,
@@ -246,7 +246,7 @@ impl Inner {
         self.append_at(None, kind, by_device, data, cause)
     }
 
-    pub(crate) fn read_stream(&self) -> Result<Vec<QueueStreamEvent>, ApiError> {
+    pub(super) fn read_stream(&self) -> Result<Vec<QueueStreamEvent>, ApiError> {
         let stored = crate::audit::lock_with_timeout(&self.log, self.busy_timeout)
             .and_then(|log| log.read_queue(&self.record.id))
             .map_err(ApiError::from_storage)?;
@@ -257,7 +257,7 @@ impl Inner {
             .map_err(|_| ApiError::Storage)
     }
 
-    pub(crate) fn replay(&self) -> Result<ReplayedQueue, ApiError> {
+    pub(super) fn replay(&self) -> Result<ReplayedQueue, ApiError> {
         self.replay_events(&self.read_stream()?)
     }
 
@@ -270,7 +270,7 @@ impl Inner {
     }
 
     /// The runner is the daemon itself, so the change carries the daemon actor and no channel.
-    pub(crate) fn append_task_change(
+    pub(super) fn append_task_change(
         &mut self,
         change: ads_contracts::EventQueueTaskStateChangedV2Data,
     ) -> Result<(), ApiError> {

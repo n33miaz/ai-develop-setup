@@ -265,7 +265,7 @@ fn held() -> MutexGuard<'static, HashSet<String>> {
         .unwrap_or_else(|e| e.into_inner())
 }
 
-pub(crate) enum Opening<'a> {
+enum Opening<'a> {
     Bind(std::time::Duration),
     Open(&'a QueuePolicy),
     Create {
@@ -468,6 +468,29 @@ pub(crate) mod tests {
     use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
+
+    // `compile_fail` doctests only see the API of another crate, not what sibling modules reach.
+    #[test]
+    fn the_logged_queue_internals_stay_inside_the_queue_module() {
+        let public = [
+            "pub struct LoggedQueue {",
+            "pub fn bind(",
+            "pub fn open(",
+            "pub fn open_with_policy(",
+        ];
+        let widened: Vec<&str> = include_str!("queue/logged.rs")
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("pub") && !line.starts_with("pub(super) "))
+            .filter(|line| !public.contains(line))
+            .collect();
+        assert_eq!(widened, Vec::<&str>::new());
+        assert!(
+            include_str!("queue.rs")
+                .lines()
+                .any(|line| line == "enum Opening<'a> {")
+        );
+    }
 
     struct Keys;
     impl KeyProvider for Keys {
