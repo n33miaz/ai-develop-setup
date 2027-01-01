@@ -1,14 +1,15 @@
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 
 use ads_contracts::{
     CommandWorkerClaimResponseV1ResultLease, CommandWorkerClaimResponseV1ResultLeaseBaseCommit,
-    CommandWorkerClaimV1, CommandWorkerResultV1, CommonIdV1, CommonUlidV1, CommonWorkdirAliasV1,
-    RecordQueueTaskV3, RecordTaskQueueV1,
+    CommandWorkerClaimV1, CommandWorkerResultV1, CommonIdV1, CommonQueueTaskStateV1, CommonUlidV1,
+    CommonWorkdirAliasV1, RecordQueueTaskV3, RecordTaskQueueV1,
 };
 use ads_core::worker::{
-    ClaimDecision, DEFAULT_POLICY, FetchedBranch, GrantInputs, Lease, LeaseEnd, MainState,
-    NextStep, ResultDecision, Worker, WorkerPolicy, WorkerRefusal, check_branch, decide_claim,
-    decide_result, delivery_branch, refusal_code,
+    ClaimDecision, DEFAULT_POLICY, FetchedBranch, GrantInputs, Lease, LeaseEnd, LeaseEnding,
+    MainState, NextStep, ResultDecision, Worker, WorkerPolicy, WorkerRefusal, check_branch,
+    decide_claim, decide_result, delivery_branch, leases_to_end, refusal_code,
 };
 use serde_json::{Value, json};
 
@@ -768,4 +769,149 @@ fn a_delivered_commit_reaches_review_only_when_the_branch_matches_it() {
     for (branch, state) in cases {
         assert_eq!(check_branch(&head, branch), state, "{branch:?}");
     }
+}
+
+impl Main {
+    /// What ends now, with `leased` as the tasks whose current run is on a worker.
+    fn endings(&self, leased: &[&str]) -> Vec<LeaseEnding> {
+        let leased: HashSet<_> = leased.iter().map(|task| id(task)).collect();
+        leases_to_end(&self.state(), &leased)
+    }
+}
+
+fn ending(lease: &str, end: LeaseEnd, task_to: Option<CommonQueueTaskStateV1>) -> LeaseEnding {
+    LeaseEnding {
+        lease_id: ulid(lease),
+        end,
+        task_id: id("task-01"),
+        task_to,
+    }
+}
+
+#[test]
+fn a_lease_ends_and_fails_its_task_only_when_its_time_is_over() {
+    let mut main = Main::new();
+    main.grant("device-a", "K1", "A1");
+    main.now = NOW + LEASE_SECS - 1;
+    assert_eq!(main.endings(&["task-01"]), []);
+
+    main.now = NOW + LEASE_SECS;
+    // Neither switch may leave the task held for good.
+    main.policy.enabled = false;
+    edit(&mut main.queue, "state", json!("stopped"));
+    let failed = Some(CommonQueueTaskStateV1::Failed);
+    assert_eq!(
+        main.endings(&["task-01"]),
+        [ending("A1", LeaseEnd::Expired, failed)]
+    );
+}
+
+#[test]
+fn a_lease_ends_at_once_when_its_device_is_no_longer_a_worker_of_the_owner() {
+    let revoked: fn(&mut Main) = |main| main.workers[0].revoked = true;
+    let removed: fn(&mut Main) = |main| drop(main.workers.remove(0));
+    let moved: fn(&mut Main) = |main| main.workers[0].owner_id = id("owner-02");
+    for change in [revoked, removed, moved] {
+        let mut main = Main::new();
+        main.tasks.push(task("task-02"));
+        main.grant("device-a", "K1", "A1");
+        main.grant("device-b", "K2", "A2");
+        change(&mut main);
+        // The lease of the other device goes on.
+        let failed = Some(CommonQueueTaskStateV1::Failed);
+        assert_eq!(
+            main.endings(&["task-01", "task-02"]),
+            [ending("A1", LeaseEnd::Withdrawn, failed)]
+        );
+    }
+}
+
+#[test]
+fn a_lease_whose_task_left_it_ends_without_moving_the_task() {
+    let mut main = Main::new();
+    main.grant("device-a", "K1", "A1");
+    for state in ["cancelled", "failed", "review", "done", "queued"] {
+        edit(main.task_mut("task-01"), "state", json!(state));
+        // Also when the caller's set still lists the task.
+        for leased in [&[][..], &["task-01"]] {
+            assert_eq!(
+                main.endings(leased),
+                [ending("A1", LeaseEnd::Withdrawn, None)],
+                "{state}"
+            );
+        }
+    }
+    // The main machine runs the task itself now: its run is not the one that expired.
+    edit(main.task_mut("task-01"), "state", json!("running"));
+    assert_eq!(main.endings(&[]), [ending("A1", LeaseEnd::Withdrawn, None)]);
+    main.now = NOW + LEASE_SECS;
+    assert_eq!(main.endings(&[]), [ending("A1", LeaseEnd::Expired, None)]);
+}
+
+#[test]
+fn a_superseded_lease_ends_without_moving_the_task_of_the_later_one() {
+    let mut main = superseded_after_a_clock_rewind();
+    assert_eq!(
+        main.endings(&["task-01"]),
+        [ending("A1", LeaseEnd::Withdrawn, None)]
+    );
+    main.now = NOW + LEASE_SECS;
+    assert_eq!(
+        main.endings(&["task-01"]),
+        [ending("A1", LeaseEnd::Expired, None)]
+    );
+}
+
+#[test]
+fn leases_already_ended_or_of_another_queue_are_left_alone() {
+    let mut main = Main::new();
+    main.grant("device-a", "K1", "A1");
+    main.now = NOW + LEASE_SECS;
+    main.leases[0].queue_id = id("queue-02");
+    assert_eq!(main.endings(&["task-01"]), []);
+    main.leases[0].queue_id = id("queue-01");
+    for end in [LeaseEnd::Withdrawn, LeaseEnd::Expired] {
+        main.leases[0].ended = Some(end);
+        assert_eq!(main.endings(&["task-01"]), []);
+    }
+
+    // An accepted result waits for its branch check, however long that takes.
+    let mut main = Main::new();
+    main.grant("device-a", "K1", "A1");
+    main.finish("device-a", "R1", "A1");
+    edit(main.task_mut("task-01"), "state", json!("running"));
+    main.now = NOW + LEASE_SECS;
+    assert_eq!(main.endings(&["task-01"]), []);
+}
+
+#[test]
+fn a_task_with_an_inconsistent_count_is_cancelled_instead_of_staying_held() {
+    let mut main = Main::new();
+    main.grant("device-a", "K1", "A1");
+    edit(main.task_mut("task-01"), "attempts", json!(0));
+    main.now = NOW + LEASE_SECS;
+    let cancelled = Some(CommonQueueTaskStateV1::Cancelled);
+    assert_eq!(
+        main.endings(&["task-01"]),
+        [ending("A1", LeaseEnd::Expired, cancelled)]
+    );
+}
+
+#[test]
+fn a_recorded_expiry_outlives_a_clock_rewind() {
+    let mut main = Main::new();
+    main.grant("device-a", "K1", "A1");
+    main.leases[0].ended = Some(LeaseEnd::Expired);
+    main.now = NOW + 1;
+    assert_eq!(
+        main.claim("device-a", "K1", "A2"),
+        Err(WorkerRefusal::LeaseExpired)
+    );
+    assert_eq!(
+        main.result("device-a", "R1", "A1", delivered()),
+        Err(WorkerRefusal::LeaseExpired)
+    );
+    // It neither holds the task nor counts against the limit.
+    edit(main.task_mut("task-01"), "state", json!("queued"));
+    assert_eq!(granted_task(main.claim("device-a", "K2", "A2")), "task-01");
 }
