@@ -19,6 +19,7 @@ fn main() -> std::process::ExitCode {
         _ => {
             windows::a_daemon_whose_host_does_not_answer_says_so();
             windows::daemon_serves_queue_and_approvals();
+            windows::an_enabled_daemon_plans_the_organization_of_a_work_folder();
             windows::an_enabled_queue_runs_a_task_and_moves_it_to_review();
         }
     }

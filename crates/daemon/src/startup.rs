@@ -1,6 +1,7 @@
 //! Leitura dos argumentos e dos arquivos de configuração na partida do daemon.
 
 use crate::api::ApiConfig;
+use crate::organize_startup::{OrganizeConfig, OrganizeSetup};
 use crate::product::StartupError;
 use crate::tool_launcher::Workdir;
 use ads_core::gate::AbsPath;
@@ -69,14 +70,15 @@ impl InstanceLock {
 pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// The API settings, the host settings, the tools' part of the user file (`[env]`,
-/// `[workdirs]`, `[tools]`, `[accounts]`) still as TOML for the adapters, the storage settings
-/// and the direct provider API settings (`[api_adapter]`).
+/// `[workdirs]`, `[tools]`, `[accounts]`) still as TOML for the adapters, the storage settings,
+/// the direct provider API settings (`[api_adapter]`) and the file organization (`[organize]`).
 pub type StartupConfig = (
     ApiConfig,
     HostConfig,
     String,
     Result<ads_storage::StorageConfig, ads_storage::StorageError>,
     ads_adapter_api::ApiConfig,
+    OrganizeConfig,
 );
 
 /// Reads `--config` and `--host-config`. Errors name the flag or the line, never the content.
@@ -94,8 +96,8 @@ pub fn load_config(mut args: impl Iterator<Item = String>) -> Result<StartupConf
             _ => return Err("invalid daemon arguments".into()),
         }
     }
-    let (api, tools, storage, api_adapter) = split_config(&overrides)?;
-    Ok((api, host, tools, storage, api_adapter))
+    let (api, tools, storage, api_adapter, organize) = split_config(&overrides)?;
+    Ok((api, host, tools, storage, api_adapter, organize))
 }
 
 type StorageSettings = Result<ads_storage::StorageConfig, ads_storage::StorageError>;
@@ -104,6 +106,7 @@ type SplitConfig = (
     String,
     StorageSettings,
     ads_adapter_api::ApiConfig,
+    OrganizeConfig,
 );
 
 fn split_config(overrides: &str) -> Result<SplitConfig, String> {
@@ -131,6 +134,11 @@ fn split_config(overrides: &str) -> Result<SplitConfig, String> {
         }
         Some(_) => return Err("invalid api_adapter configuration: must be a table".into()),
         None => ads_adapter_api::ApiConfig::defaults(),
+    };
+    let organize = match api.remove("organize") {
+        Some(toml::Value::Table(table)) => OrganizeConfig::from_toml_str(&table.to_string())?,
+        Some(_) => return Err("invalid organize configuration: must be a table".into()),
+        None => OrganizeConfig::from_toml_str("")?,
     };
     let mut tools = toml::Table::new();
     for name in ["env", "workdirs", "tools", "accounts"] {
@@ -160,10 +168,11 @@ fn split_config(overrides: &str) -> Result<SplitConfig, String> {
     }
     let api =
         ApiConfig::from_toml_str(&api.to_string()).map_err(|_| "invalid daemon configuration")?;
-    Ok((api, tools.to_string(), storage, api_adapter))
+    Ok((api, tools.to_string(), storage, api_adapter, organize))
 }
 
-/// Attaches the local persistent controls when startup succeeds.
+/// Attaches the local persistent controls, and the file organization when it is switched on,
+/// when startup succeeds.
 pub fn attach_product_controls(
     api: crate::api::LocalApi,
     storage: StorageSettings,
@@ -171,8 +180,9 @@ pub fn attach_product_controls(
     instance: Option<&InstanceLock>,
     workdirs: &[Workdir],
     max_list_bytes: usize,
+    organize: &OrganizeSetup,
 ) -> crate::api::LocalApi {
-    attach_controls(api, workdirs, max_list_bytes, |paths| {
+    attach_controls(api, workdirs, max_list_bytes, organize, |paths| {
         let storage = storage?;
         crate::audit::open_local_product_in(
             &crate::audit::vault_directory()?,
@@ -188,6 +198,7 @@ pub(crate) fn attach_controls(
     api: crate::api::LocalApi,
     workdirs: &[Workdir],
     max_list_bytes: usize,
+    organize: &OrganizeSetup,
     open: impl FnOnce(
         &[PathBuf],
     ) -> Result<
@@ -199,10 +210,22 @@ pub(crate) fn attach_controls(
         // The database location must be checked against every configured path.
         let paths: Vec<_> = workdirs.iter().map(|dir| dir.path.clone()).collect();
         let (log, ids) = open(&paths)?;
-        crate::product::controls(log, ids, workdirs, max_list_bytes)
+        // Its failure must not take the queue and the approvals down.
+        let organize = organize.service(&log, workdirs).unwrap_or_else(|error| {
+            eprintln!("ads-daemon: file organization unavailable: {error}");
+            None
+        });
+        let (queue, approvals) = crate::product::controls(log, ids, workdirs, max_list_bytes)?;
+        Ok((queue, approvals, organize))
     })();
     match controls {
-        Ok((queue, approvals)) => api.with_queue(queue).with_approvals(approvals),
+        Ok((queue, approvals, organize)) => {
+            let api = api.with_queue(queue).with_approvals(approvals);
+            match organize {
+                Some(organize) => api.with_organize(organize),
+                None => api,
+            }
+        }
         Err(error) => {
             if matches!(error, StartupError::AnchorMismatch(_)) {
                 crate::diagnostic::warn(format_args!("{}", crate::audit::RECOVERY_HINT));
@@ -251,7 +274,7 @@ mod tests {
         } else {
             "/profiles/primary"
         };
-        let (_, tools, _, _) = split_config(&format!(
+        let (_, tools, ..) = split_config(&format!(
             "[accounts.claude.primary]\nprofile_dir = '{directory}'"
         ))
         .unwrap();

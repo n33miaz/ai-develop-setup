@@ -64,7 +64,7 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
             request.check_output(&std::io::stderr())?;
         }
         let args = args.map(|arg| arg.into_string().map_err(|_| "invalid daemon argument"));
-        let (config, host_config, tools, storage, api_adapter) =
+        let (config, host_config, tools, storage, api_adapter, organize) =
             load_config(args.collect::<Result<Vec<_>, _>>()?.into_iter())?;
         let vault = Arc::new(vault);
         // Held for the whole run; `usage.get` reads its spend guard.
@@ -104,6 +104,7 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
         .await
         .map_err(|_| ClientError::Transport)??;
         let workdirs = launcher.check_workdirs(|warning| eprintln!("{warning}"));
+        let organize = organize.with_profiles(launcher.profile_dirs());
         let max_list_bytes = config.approval_list_max_bytes;
         let pairing_seconds = config.pairing_code_seconds;
         let inbox = InboxFile::from_config(&config, std::env::home_dir().as_deref());
@@ -124,6 +125,7 @@ pub(crate) async fn run(vault: impl Vault + Send + Sync + 'static) -> ExitCode {
                 instance_lock.as_ref(),
                 &workdirs,
                 max_list_bytes,
+                &organize,
             )
         };
         let mut line = zeroize::Zeroizing::new(if desktop {

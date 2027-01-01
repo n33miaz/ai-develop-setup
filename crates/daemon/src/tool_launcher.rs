@@ -55,6 +55,15 @@ impl<C, X> ToolLauncher<C, X> {
             .collect()
     }
 
+    /// The configured account profile folders of every tool.
+    pub fn profile_dirs(&self) -> Vec<PathBuf> {
+        self.claude
+            .profiles()
+            .chain(self.codex.profiles())
+            .map(|profile| profile.directory().as_str().into())
+            .collect()
+    }
+
     /// Records unavailable folders for the catalog and session openings until the next startup.
     pub fn check_workdirs(&mut self, mut warn: impl FnMut(&str)) -> Vec<Workdir> {
         self.missing_workdir_aliases.clear();

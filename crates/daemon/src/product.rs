@@ -1,6 +1,7 @@
 use std::{fs, io::Read, path::Path, sync::Arc};
 
 use ads_contracts::CommonIdV1;
+use ads_core::gate::{GatePolicy, HostFacts};
 use ads_core::vault::{Secret, SecretName, Vault};
 use ads_private_dir::ControlDir;
 use ads_storage::{
@@ -223,16 +224,18 @@ pub(crate) fn controls(
     Ok((Arc::new(queue), Arc::new(approvals)))
 }
 
-fn gates(log: &ProductLog, workdirs: &[Workdir]) -> Result<Vec<SessionGate>, StartupError> {
-    use ads_core::gate::{GatePolicy, HostFacts};
+/// The shipped gate rules, bound to the home folder of this user.
+pub(crate) fn default_gate_policy() -> Result<GatePolicy, StartupError> {
+    let home = std::env::home_dir().ok_or(StartupError::GateConfiguration)?;
+    let user_home = home.to_str().ok_or(StartupError::GateConfiguration)?;
+    GatePolicy::defaults(&HostFacts { user_home }).map_err(|_| StartupError::GateConfiguration)
+}
 
+fn gates(log: &ProductLog, workdirs: &[Workdir]) -> Result<Vec<SessionGate>, StartupError> {
     if workdirs.is_empty() {
         return Ok(Vec::new());
     }
-    let invalid = |_| StartupError::GateConfiguration;
-    let home = std::env::home_dir().ok_or(StartupError::GateConfiguration)?;
-    let user_home = home.to_str().ok_or(StartupError::GateConfiguration)?;
-    let policy = GatePolicy::defaults(&HostFacts { user_home }).map_err(invalid)?;
+    let policy = default_gate_policy()?;
     let mut roots = Vec::new();
     let mut gates = Vec::new();
     for dir in workdirs {

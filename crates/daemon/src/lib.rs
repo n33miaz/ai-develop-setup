@@ -11,6 +11,7 @@ pub mod gate;
 pub mod handoff;
 pub mod handoff_budget;
 pub mod organize;
+pub mod organize_startup;
 pub mod pairing;
 mod product;
 pub mod pty_client;

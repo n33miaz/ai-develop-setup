@@ -31,6 +31,7 @@ shortcut_name = "ai-develop-setup"
 # Organização de arquivos no primeiro uso (R6).
 # Desligada por padrão: quando habilitada, exige escolha explícita da pasta pelo dono,
 # backup prévio, plano em dry-run e confirmação item a item antes de mover qualquer arquivo.
+# No arquivo de configuração do daemon, a mesma chave fica na tabela `[organize]`.
 file_organization_enabled = false
 
 dry_run = true

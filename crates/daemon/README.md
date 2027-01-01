@@ -46,10 +46,12 @@ A configuração e as recusas estão no [README do armazenamento](../storage/REA
 - `dry_run(pasta)` só lista a pasta e devolve o plano em ensaio, qualquer que seja o padrão `dry_run` da política. Nenhum item nasce consentido e o disco não muda. A ordem é fixa: primeiro a pasta é julgada só pelo texto (`organize::admit_root`), e pasta de perfil de CLI, caminho do produto ou pasta fora das raízes é recusada sem nenhum acesso ao disco; depois ela é aberta como o executor a abre, nome a nome e sem seguir link, e recusada (`RootNotPhysical`) se o caminho real não for o texto dado (link ou junção na pasta ou no caminho até ela); só então é listada, pelos mesmos handles e com a mesma classificação do `apply`.
 - `apply(pasta, plano, itens)` recebe o plano que o dono viu e os nomes que ele consentiu, item a item. O consentimento que o plano já traga é descartado: só os nomes de `itens` rodam. Lista vazia é recusada (`NoConsent`) e nome que não está no plano também (`UnknownItem`). O executor copia cada item para `<backup_dir>/<id do plano>/<nome>` antes de movê-lo, confere o item depois do movimento, nunca apaga nem substitui arquivo e nunca sai da pasta escolhida. Pasta que mudou desde o ensaio, ou plano de outra pasta (`RootMismatch`), é recusada com o disco intacto. Uma falha no meio informa o que moveu e o que não foi tentado (`OrganizeError::Apply`).
 - `export(plano, itens)` e `import(pasta, registro)` levam a aprovação a outra máquina ([organização portátil](../core/README.md#organização-portátil)). `import` faz um ensaio novo da pasta escolhida ali e só aponta o que casa; mover continua exigindo `apply` com os nomes consentidos. Sem comando da API.
-- Os dois comandos só funcionam com `file_organization_enabled = true` (`defaults/installer.toml`, desligado por padrão); `enabled_in` lê a chave de um texto TOML e qualquer valor ausente ou inválido vale como desligado. `OrganizeService::new` recebe o portão (raízes de trabalho e caminhos do produto) e as pastas de perfil dos CLIs de IA, que nunca são organizadas.
+- `organize.plan` e `organize.apply` só funcionam com `file_organization_enabled = true`. No executável, a chave fica na tabela opcional `[organize]` do TOML do daemon; sem ela vale o padrão de `defaults/installer.toml` (desligado), e chave desconhecida ou valor que não seja booleano impede a partida. `enabled_in` lê a chave de um texto TOML e qualquer valor ausente ou inválido vale como desligado. `OrganizeService::new` recebe o portão (raízes de trabalho e caminhos do produto) e as pastas de perfil dos CLIs de IA, que nunca são organizadas.
 - Tetos e categorias vêm de `defaults/organize.toml` (`max_entries`, `backup_dir`, `other_folder`, `skip_hidden`, `categories`); a listagem para de ler acima de `max_entries` e o plano é recusado.
 
-A API local ainda não expõe esses comandos: a composição está disponível em Rust.
+Na partida, `organize_startup::OrganizeSetup` monta o serviço e o entrega à API junto da fila e das aprovações. As raízes são as pastas disponíveis de `[workdirs]`; o estado do produto (banco de auditoria, pasta do cofre e pasta da trava) e as pastas de perfil de `[accounts]` ficam protegidos em cada grafia, inclusive por link. Com a chave desligada, com `--without-storage` ou com o log de auditoria indisponível, os dois comandos respondem `METHOD_NOT_FOUND`. Se uma dessas pastas não puder ser resolvida, só a organização fica fora e o diagnóstico de partida diz por quê. Para desfazer, retire a chave e reinicie o daemon.
+
+Exportar, importar e sincronizar as regras ainda não têm comando na API: a composição está disponível em Rust.
 
 ## Chamadas diretas a provedores
 
@@ -159,6 +161,7 @@ são recusadas. Sem arquivo, ambas ficam desligadas. As chaves
 da API na raiz do mesmo TOML sobrepõem os padrões do daemon listados abaixo.
 Reinicie o daemon para reler a configuração. A configuração inválida impede a
 partida e a mensagem omite o conteúdo do arquivo.
+A tabela `[organize]` liga a [organização de arquivos](#organização-de-arquivos).
 O host usa o canal padrão do usuário, cuja identidade é conferida antes da conexão.
 `--host-config <arquivo>` permite selecionar outra configuração do host (inclusive
 um canal exclusivo para testes), com as mesmas validações de `HostConfig`.

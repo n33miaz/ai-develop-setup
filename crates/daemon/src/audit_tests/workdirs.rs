@@ -96,6 +96,7 @@ async fn unavailable_workdir_keeps_queue_and_other_approvals_available(regular_f
     use crate::api::{ApiConfig, ApiError, LocalApi};
     use crate::events::{new_id, now_ts};
     use crate::gate::SessionGate;
+    use crate::organize_startup::OrganizeConfig;
     use crate::pty_client::{ClientConfig, PtyClient};
     use crate::startup::attach_controls;
     use crate::tool_launcher::ToolLauncher;
@@ -229,7 +230,10 @@ async fn unavailable_workdir_keeps_queue_and_other_approvals_available(regular_f
     let api = LocalApi::bind(config, client, Arc::new(launcher))
         .await
         .unwrap();
-    let api = attach_controls(api, &workdirs, max_list_bytes, |paths| {
+    let off = OrganizeConfig::from_toml_str("")
+        .unwrap()
+        .with_profiles(Vec::new());
+    let api = attach_controls(api, &workdirs, max_list_bytes, &off, |paths| {
         assert_eq!(paths, configured_paths);
         open_local_product_in(
             &fixture.root.join("vault"),
