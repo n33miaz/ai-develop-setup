@@ -62,6 +62,15 @@ function stubCanvas() {
   return context
 }
 
+/** The canvas can be on the page before its effect listens and asks for the first frame. */
+async function openedCanvas(frames: ReturnType<typeof stubFrames>, name?: string) {
+  const canvas = await screen.findByRole('img', name === undefined ? {} : { name })
+  await waitFor(() => {
+    expect(frames.queue.size).toBe(1)
+  })
+  return canvas
+}
+
 // The part loaded on demand has already arrived, so its first import cannot outlast a query.
 beforeAll(async () => {
   await import('./view')
@@ -80,7 +89,7 @@ describe('GraphPanel', () => {
     choose(JSON.stringify(example))
 
     const summary = `Nodes: ${String(example.nodes.length)}. Links: ${String(example.edges.length)}.`
-    expect(await screen.findByRole('img', { name: summary })).toBeInTheDocument()
+    expect(await openedCanvas(frames, summary)).toBeInTheDocument()
     expect(screen.getByText(/graph is partial/)).toBeInTheDocument()
 
     frames.run(1)
@@ -106,7 +115,7 @@ describe('GraphPanel', () => {
         edges: [{ from: 0, to: 1, kind: 'link' }],
       }),
     )
-    const canvas = await screen.findByRole('img')
+    const canvas = await openedCanvas(frames)
     frames.run(5000)
     const [x, y] = context.arc.mock.calls.at(-3) as [number, number]
 
@@ -132,11 +141,7 @@ describe('GraphPanel', () => {
       setup()
       const nodes = Array.from({ length: count }, (_, id) => ({ id: String(id), kind: 'task' }))
       choose(JSON.stringify({ ...example, nodes, edges: [] }))
-      const canvas = await screen.findByRole('img')
-      // The canvas can be on the page before its effect listens and asks for the first frame.
-      await waitFor(() => {
-        expect(frames.queue.size).toBe(1)
-      })
+      const canvas = await openedCanvas(frames)
       frames.run(5000)
       const drawn = () =>
         context.arc.mock.calls
