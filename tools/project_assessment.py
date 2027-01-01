@@ -173,14 +173,50 @@ def read_text(root: Path, name: str, files: Listing, params: dict) -> str | None
         return None
 
 
+def handle_path(handle: int) -> str:
+    """Where the system says an open file is, whatever has happened to the folders since it was opened."""
+    if os.name == "nt":
+        import ctypes
+        import msvcrt
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        length = ctypes.windll.kernel32.GetFinalPathNameByHandleW(
+            ctypes.c_void_p(msvcrt.get_osfhandle(handle)), buffer, len(buffer), 0)
+        if not 0 < length < len(buffer):
+            raise OSError("the location of an open file is not known")
+        return "\\\\" + buffer.value[8:] if buffer.value.startswith("\\\\?\\UNC\\") else buffer.value.removeprefix("\\\\?\\")
+    if sys.platform == "darwin":
+        import fcntl
+
+        return os.fsdecode(fcntl.fcntl(handle, fcntl.F_GETPATH, bytes(1024)).split(b"\0", 1)[0])
+    return os.readlink(f"/proc/self/fd/{handle}")
+
+
+def opened_at(handle: int, path: Path) -> bool:
+    """True when the file open as handle is at this absolute path, so no link led elsewhere."""
+    expected = str(path)
+    if os.name == "nt":
+        import ctypes
+
+        buffer = ctypes.create_unicode_buffer(32768)
+        if 0 < ctypes.windll.kernel32.GetLongPathNameW(expected, buffer, len(buffer)) < len(buffer):
+            expected = buffer.value
+        # A mapped or substituted drive stands for another folder; a drive root cannot be swapped.
+        expected = os.path.join(os.path.realpath(path.anchor), expected[len(path.anchor):])
+    fold = str.casefold if sys.platform == "darwin" else os.path.normcase
+    return fold(handle_path(handle)) == fold(expected)
+
+
 def read_unlinked(path: Path) -> str:
-    """Text of a regular file that is not a link and is still the same file once opened."""
+    """Text of the regular file at this absolute path, read only when no link led to it."""
     before = os.lstat(path)
     if is_link(before) or not stat.S_ISREG(before.st_mode):
         raise OSError("not a regular file")
     with open(path, "rb") as handle:
         if identity_of(os.fstat(handle.fileno())) != identity_of(before):
             raise OSError("the file changed while being opened")
+        if not opened_at(handle.fileno(), path):
+            raise OSError("the file was reached through a link")
         return handle.read().decode("utf-8-sig")
 
 
@@ -346,10 +382,22 @@ def refuse_linked_output(out: Path) -> None:
         raise RuntimeError(f"--out goes through a link or cannot be checked: {out}")
 
 
+def absolute(path: str | Path) -> Path | None:
+    """abspath(); None when that would drop a link: outside Windows, ".." applies to the link's target."""
+    parts = Path(path).absolute().parts
+    if os.name != "nt" and any(part == ".." and through_link(Path(*parts[:at])) for at, part in enumerate(parts)):
+        return None
+    return Path(os.path.abspath(path))
+
+
 def lanes_path(lanes: str, params: dict) -> str | None:
     """Absolute form of --lanes; None when a part of it is private or a link, or it is in a login folder."""
-    path, markers = Path(os.path.abspath(lanes)), params["graph"]["extra_secret_markers"]
-    if is_private(path.name, False, markers) or any(is_private(part, True, markers) for part in path.parts[1:-1]):
+    path, markers = absolute(lanes), params["graph"]["extra_secret_markers"]
+    if not path or is_private(path.name, False, markers):
+        return None
+    # The name of a network share is part of the drive, not one of the parts.
+    share = re.split(r"[\\/]", path.drive)[-1]
+    if any(is_private(part, True, markers) for part in (share, *path.parts[1:-1])):
         return None
     return None if through_link(path) or in_login_folder(path.parent) else str(path)
 
@@ -636,7 +684,9 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
     if any(part.lower().startswith(CONFIG_DIRS) for part in root.parts) or in_login_folder(root):
         raise RuntimeError("this folder holds the login of a command line tool and is not assessed")
     if out:
-        out = Path(os.path.abspath(out))
+        given, out = out, absolute(out)
+        if not out:
+            raise RuntimeError(f"--out goes through a link or cannot be checked: {given}")
         refuse_linked_output(out)
     now = now or datetime.now(timezone.utc)
     with inert_git(root):
@@ -660,6 +710,9 @@ def run(path: Path, params: dict, repo: str | None = None, lanes: str | None = N
         handle, partial = tempfile.mkstemp(suffix=".part", dir=out)
         try:
             with open(handle, "w", encoding="utf-8") as stream:
+                # Nothing is written until the new file is known to be in the folder that was checked.
+                if not opened_at(stream.fileno(), Path(partial)):
+                    raise RuntimeError(f"--out goes through a link or cannot be checked: {out}")
                 stream.write(json.dumps(result, indent=2))
             # Checked again: a folder swapped for a link meanwhile would receive the report. One swapped after
             # this does not hold the temporary file, so the replacement fails.

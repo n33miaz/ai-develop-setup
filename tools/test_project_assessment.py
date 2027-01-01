@@ -241,6 +241,10 @@ class SafetyTest(Folder):
         except OSError as exc:
             self.skipTest(f"links are not available: {exc}")
 
+    def unlink_folder(self, link):
+        # A junction is removed as a folder, a symbolic link as a file.
+        (os.rmdir if os.name == "nt" else os.unlink)(link)
+
     def opened(self):
         names = []
         real = io.open
@@ -399,7 +403,7 @@ class ReuseTest(Folder):
 
 
 class AuditTest(Folder):
-    link = SafetyTest.link
+    link, unlink_folder = SafetyTest.link, SafetyTest.unlink_folder
 
     def git(self, *args):
         subprocess.run(["git", "-C", str(self.root), *args], check=True, capture_output=True)
@@ -452,20 +456,70 @@ class AuditTest(Folder):
 
     def test_output_folder_swapped_before_the_write_replaces_nothing(self):
         self.repository()
-        out, outside = self.temp / "out", self.temp / "outside"
+        out, outside, moved = self.temp / "out", self.temp / "outside", self.temp / "moved"
         self.items(repo="owner/name", out=out, now=NOW)
         name = next(out.iterdir()).name
         self.write({name: "keep"}, root=outside)
-        real = tempfile.mkstemp
+        make, unlink = tempfile.mkstemp, os.unlink
+        for swapped_back in (False, True):
+            written = []
+            if moved.exists():  # the previous case left the link in place
+                self.unlink_folder(out)
+                moved.rename(out)
 
-        def swap(*args, **kwargs):
-            out.rename(self.temp / "moved")
-            self.link(out, outside)
-            return real(*args, **kwargs)
+            def swap(*args, **kwargs):
+                out.rename(moved)
+                self.link(out, outside)
+                made = make(*args, **kwargs)
+                if swapped_back:
+                    self.unlink_folder(out)
+                    moved.rename(out)
+                return made
 
-        with mock.patch.object(tempfile, "mkstemp", swap), self.assertRaisesRegex(RuntimeError, "goes through a link"):
-            self.items(repo="owner/name", out=out, now=NOW + timedelta(days=30))
-        self.assertEqual([(path.name, path.read_text(encoding="utf-8")) for path in outside.iterdir()], [(name, "keep")])
+            def record(path, *args, **kwargs):
+                if str(path).endswith(".part") and os.path.exists(path):
+                    written.append(Path(path).read_bytes())
+                unlink(path, *args, **kwargs)
+
+            with self.subTest(swapped_back=swapped_back):
+                with (mock.patch.object(tempfile, "mkstemp", swap), mock.patch.object(os, "unlink", record),
+                        self.assertRaisesRegex(RuntimeError, "goes through a link")):
+                    self.items(repo="owner/name", out=out, now=NOW + timedelta(days=30))
+                self.assertEqual(written, [] if swapped_back else [b""])
+                self.assertEqual((outside / name).read_text(encoding="utf-8"), "keep")
+                if not swapped_back:
+                    self.assertEqual([path.name for path in outside.iterdir()], [name])
+
+    def test_file_reached_through_a_swapped_folder_is_not_read(self):
+        outside = self.temp / "outside"
+        self.write({"runs.jsonl": "outside"}, root=outside)
+        self.assertEqual(subject.read_unlinked(outside / "runs.jsonl"), "outside")
+        self.link(self.temp / "alias", outside)
+        with self.assertRaises(OSError):
+            subject.read_unlinked(self.temp / "alias" / "runs.jsonl")
+
+    @unittest.skipUnless(os.name == "nt", "network share paths are a Windows form")
+    def test_lanes_file_on_a_private_share_is_not_opened(self):
+        params = {**PARAMS, "graph": {**PARAMS["graph"], "extra_secret_markers": ["payroll"]}}
+        for lanes in (r"\\host\payroll-2026\runs.jsonl", r"\\?\UNC\host\secret-share\runs.jsonl"):
+            with (self.subTest(lanes), mock.patch.object(subject, "through_link", return_value=False),
+                    mock.patch.object(subject, "in_login_folder", return_value=False),
+                    mock.patch.object(subject, "read_unlinked", side_effect=AssertionError("opened"))):
+                self.assertEqual(subject.check_redo_rate(lanes, None, params)[0], "unknown")
+
+    @unittest.skipIf(os.name == "nt", 'Windows applies ".." before it follows a link')
+    def test_parent_of_a_link_is_not_collapsed(self):
+        self.repository()
+        rows = "".join(json.dumps({"lane": name}) + "\n" for name in "abcde")
+        self.write({"runs.jsonl": rows, "out/keep": "", "plain/keep": ""}, root=self.temp)
+        self.write({"deep/keep": ""}, root=self.temp / "outside")
+        self.link(self.temp / "alias", self.temp / "outside" / "deep")
+        self.assertEqual(subject.check_redo_rate(f"{self.temp}/plain/../runs.jsonl", None, PARAMS)[0], "yes")
+        with mock.patch.object(subject, "read_unlinked", side_effect=AssertionError("opened")):
+            self.assertEqual(subject.check_redo_rate(f"{self.temp}/alias/../runs.jsonl", None, PARAMS)[0], "unknown")
+        with self.assertRaisesRegex(RuntimeError, "goes through a link"):
+            self.items(repo="owner/name", out=Path(f"{self.temp}/alias/../out"), now=NOW)
+        self.assertEqual([path.name for path in (self.temp / "out").iterdir()], ["keep"])
 
     def test_lanes_file_under_a_private_name_is_not_opened(self):
         rows = "".join(json.dumps({"lane": name}) + "\n" for name in "abcde")
