@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAjv, loadSchemas } from "./lib.mjs";
-import { actionPlanErrors, canonicalJson, canonicalPlan, compareTargets, crossRuleErrors, effectsHash, planHash, STREAM_ID_FIELD, streamBindingError, targetText } from "./rules.mjs";
+import { actionPlanErrors, canonicalJson, canonicalPlan, compareTargets, crossRuleErrors, effectsHash, planHash, remoteCommandText, STREAM_ID_FIELD, streamBindingError, targetText } from "./rules.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -208,4 +209,27 @@ test("o effects_hash é o da forma canônica, com as chaves em ordem e sem espa�
   assert.deepEqual(crossRuleErrors("event.effects.recorded.v1", event), []);
   const wrong = { ...event, data: { ...event.data, effects_hash: `sha256:${"0".repeat(64)}` } };
   assert.equal(crossRuleErrors("event.effects.recorded.v1", wrong).length, 1);
+});
+
+// Os mesmos vetores de crates/core/tests/remote_command.rs.
+test("o texto assinado de um comando remoto é o mesmo nas duas linguagens", () => {
+  const golden = (key) => JSON.parse(fs.readFileSync(path.join(root, "golden", key, "valid", "01-base.json"), "utf8"));
+  const sha256 = (text) => `sha256:${createHash("sha256").update(text, "utf8").digest("hex")}`;
+  const claim = golden("command.worker.claim.v1");
+  const odd = structuredClone(claim);
+  odd.method = "session.write";
+  odd.params.note = {
+    "\u{1f600}": "\"\\/\b\f\n\r\t\u0001\u007f\u2028é",
+    "\ue000": [-Number.MAX_SAFE_INTEGER, 0, Number.MAX_SAFE_INTEGER],
+    B: null,
+    a: [true, false, {}, []],
+  };
+  assert.equal(sha256(remoteCommandText(claim)), "sha256:42a7d49a0e6a25f6a99897423ec34346a697883b567bcae87e4c8adb17270939");
+  assert.equal(sha256(remoteCommandText(golden("command.worker.result.v1"))), "sha256:f75ce7804f86d398189e885e4d9be3846589cfce38f034a79d68f5a4aa0f7262");
+  assert.equal(sha256(remoteCommandText(odd)), "sha256:9e64ab612b4b45183d70cfa8f3182103dcea2f99a4f3d0c872e47a9185ea3823");
+
+  const signed = structuredClone(claim);
+  signed.params._meta.remote.signature = "other";
+  assert.equal(remoteCommandText(signed), remoteCommandText(claim));
+  assert.throws(() => remoteCommandText(golden("command.request.v1")));
 });

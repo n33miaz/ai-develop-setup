@@ -114,6 +114,15 @@ export function effectsHash(effects) {
   return `sha256:${createHash("sha256").update(canonicalJson(effects), "utf8").digest("hex")}`;
 }
 
+// O texto que o aparelho remoto assina (README, "Texto assinado de um comando remoto"): tudo, menos a assinatura.
+export function remoteCommandText(command) {
+  const meta = command?.params?._meta;
+  if (meta?.origin !== "remote" || !meta.remote) throw new Error("o comando não é de origem remota");
+  const { signature: _, ...remote } = meta.remote;
+  const unsigned = { ...command, params: { ...command.params, _meta: { ...meta, remote } } };
+  return `ads.remote-command/1\n${canonicalJson(unsigned)}`;
+}
+
 // Um registro de efeitos e o hash e a ação que o acompanham.
 export function effectsErrors(effects, hash, actionId, planHash) {
   const errors = [];
