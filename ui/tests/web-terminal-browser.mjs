@@ -162,7 +162,8 @@ function launchAttempts(env) {
   return Number.isSafeInteger(attempts) && attempts > 0 ? attempts : defaultLaunchAttempts
 }
 
-async function launchBrowser(start, { scratch, socketDirectory, profile, devToolsPort }, env) {
+export async function startBrowser(start, paths, env) {
+  const { scratch, socketDirectory, profile, devToolsPort, clearDevToolsPort } = paths
   const attempts = launchAttempts(env)
   for (let attempt = 1; ; attempt++) {
     const browser = start(
@@ -182,29 +183,24 @@ async function launchBrowser(start, { scratch, socketDirectory, profile, devTool
     )
     try {
       // The failure message carries the last lines of the browser's stderr.
-      return await browser.waitForReady(
+      const port = await browser.waitForReady(
         () =>
           readFile(devToolsPort, 'utf8')
             .then((data) => data.split('\n')[0])
             .catch(() => undefined),
         'Test browser failed to open DevTools',
       )
+      // The browser can still die before answering, so the query belongs to the attempt.
+      const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
+      return pages.find((page) => page.type === 'page').webSocketDebuggerUrl
     } catch (error) {
       if (attempt >= attempts) throw error
       console.warn(`Browser launch ${attempt} of ${attempts} failed: ${error.message}`)
       // Two browsers cannot share the profile, and the next one must write its own port.
       await stop(browser.child)
-      await unlink(devToolsPort).catch((failure) => {
-        if (failure.code !== 'ENOENT') throw failure
-      })
+      await clearDevToolsPort()
     }
   }
-}
-
-export async function startBrowser(start, paths, env) {
-  const port = await launchBrowser(start, paths, env)
-  const pages = await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()
-  return pages.find((page) => page.type === 'page').webSocketDebuggerUrl
 }
 
 function waitForOpen(socket) {

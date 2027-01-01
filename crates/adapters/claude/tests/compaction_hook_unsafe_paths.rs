@@ -156,7 +156,7 @@ fn a_network_path_in_the_value_of_an_option_is_not_contacted() {
     let sandbox = Sandbox::new("option-network");
     for command in [
         "git log -O//server/share/order",
-        "git log --output=//server/share/out",
+        "git log --format=//server/share/out",
         "git log topic://server/share/file",
         "git -C sub log -O//server/share/order",
     ] {

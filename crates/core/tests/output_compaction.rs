@@ -587,3 +587,88 @@ fn the_scan_gate_ties_the_record_to_the_binary() {
     assert_eq!(scan("main", false), Err(ScanRefusal::NoSourceCommit));
     assert_eq!(scan(&commit, true), Err(ScanRefusal::ReadsSessionStores));
 }
+
+/// The caller runs the command again when the compactor fails after running it.
+#[test]
+fn only_commands_that_are_safe_to_repeat_are_accepted() {
+    let text = replaced(
+        &executor_text(),
+        "include_diffs = false",
+        "include_diffs = true",
+    );
+    let policy = parse(&text);
+    for command in [
+        "git log -1 --output=report.txt",
+        "git log -1 --output report.txt",
+        "git log --outp=report.txt",
+        "git log -p --output=report.txt",
+        // Git takes the first `--` here as the value of the option before it.
+        "git log --decorate-refs -- --output=report.txt",
+        "git log -L -- --output=report.txt",
+        "git log -- --output=report.txt",
+        "git diff --output=report.txt",
+        "git diff --output report.txt HEAD",
+        "git status --output=report.txt",
+        // These run another program.
+        "git log --ext-diff",
+        "git diff --ext-diff",
+        "git log --show-signature",
+        "git log --format=%GK",
+        // Not known, or abbreviated.
+        "git log --unknown",
+        "git log --onel",
+        "git log -wo",
+        "git status --unknown",
+        "git status -sx",
+        "git diff --unknown",
+    ] {
+        let refused = Err(Refusal::NotRepeatable);
+        assert_eq!(decide(&policy, command), refused, "{command}");
+    }
+    for command in [
+        "git log --oneline --graph --all --decorate --stat -n 5",
+        "git log --since=2.weeks --author=someone --no-merges -i",
+        "git log -p -U3 -M90% -- src -x/a",
+        "git log -Soutput -Goutput",
+        "git diff --cached --name-only HEAD",
+        "git diff -wb --stat",
+        "git status --short --branch --untracked-files=no",
+        "git status -sbuno --porcelain=v2",
+        "ls -la --color=auto --sort=size output",
+    ] {
+        assert_eq!(decide(&policy, command), Ok(()), "{command}");
+    }
+}
+
+/// A signature placeholder may carry a modifier, and a stream is empty when read again.
+#[test]
+fn signature_modifiers_and_stream_operands_are_not_repeated() {
+    let text = replaced(
+        &executor_text(),
+        "include_diffs = false",
+        "include_diffs = true",
+    );
+    let policy = parse(&text);
+    for command in [
+        "git log -1 --format=%+GS",
+        "git log -1 --format=%-GS",
+        "git log -1 --pretty=%+GK",
+        "git diff --no-index --numstat - src/a",
+        "git diff --no-index -- src/a -",
+        "git diff - src/a",
+        "git diff --no-index /dev/stdin src/a",
+        "git diff --no-index //dev/fd/0 src/a",
+        "git diff --no-index /proc/self/fd/0 src/a",
+        "git diff --no-index ../../dev/stdin src/a",
+    ] {
+        let refused = Err(Refusal::NotRepeatable);
+        assert_eq!(decide(&policy, command), refused, "{command}");
+    }
+    for command in [
+        "git log -1 --format=%+s",
+        "git diff --no-index /dev/null src/a",
+        "git diff --stat -- src/dev/a ./-",
+    ] {
+        assert_eq!(decide(&policy, command), Ok(()), "{command}");
+    }
+}

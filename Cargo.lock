@@ -111,6 +111,7 @@ dependencies = [
 name = "ads-adapter-qwen"
 version = "0.0.0"
 dependencies = [
+ "ads-contracts",
  "ads-core",
  "serde",
  "serde_json",

@@ -283,7 +283,7 @@ fn the_repository_around_a_file_that_does_not_exist_is_checked() {
     }
     let at = |name: &str| PathBuf::from(sandbox.path(name));
     link(&at("other/sub"), &at("open/link"));
-    let command = "git log --output=link/new/file";
+    let command = "git log --format=link/new/file";
     sandbox.rewritten(command, "open");
     sandbox.restrict(&["other/secret"]);
     sandbox.unchanged(command, "open", "Refused(RestrictedFolder)");

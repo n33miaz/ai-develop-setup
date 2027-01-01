@@ -14,7 +14,8 @@ use ads_core::{
     graph::{
         DEFAULT_POLICY, GraphPolicy,
         scan::{
-            DEFAULT_SCAN_POLICY, MemoryStore, Place, ScanPolicy, Skipped, Tree, scan_with_memory,
+            DEFAULT_SCAN_POLICY, MemoryStore, Place, QueueTasks, ScanPolicy, Skipped, Tree,
+            scan_with_tasks,
         },
         to_record_graph_v1,
     },
@@ -23,7 +24,7 @@ use ads_core::{
 use crate::Workspace;
 
 pub const USAGE: &str = "usage: ads-graph-export <folder> [--out <new file>] \
-    [--memory <folder>] [--graph-policy <toml>] [--scan-policy <toml>] [--cli-profile <absolute folder>]...";
+    [--memory <folder>] [--tasks <json>] [--graph-policy <toml>] [--scan-policy <toml>] [--cli-profile <absolute folder>]...";
 
 const CLI_FOLDER: &str = "an AI CLI folder";
 const SECRET: &str = "a secret folder or file";
@@ -34,6 +35,7 @@ struct Args {
     folder: Option<PathBuf>,
     out: Option<PathBuf>,
     memory: Option<PathBuf>,
+    tasks: Option<PathBuf>,
     graph_policy: Option<PathBuf>,
     scan_policy: Option<PathBuf>,
     cli_profiles: Vec<PathBuf>,
@@ -46,6 +48,7 @@ fn parse(args: impl IntoIterator<Item = OsString>) -> Option<Args> {
         let slot = match arg.to_str() {
             Some("--out") => &mut parsed.out,
             Some("--memory") => &mut parsed.memory,
+            Some("--tasks") => &mut parsed.tasks,
             Some("--graph-policy") => &mut parsed.graph_policy,
             Some("--scan-policy") => &mut parsed.scan_policy,
             Some("--cli-profile") => {
@@ -81,7 +84,7 @@ pub fn run(
     // The fixed rules judge the file that may add to them; the result judges the rest.
     let fixed_rules =
         ScanPolicy::from_toml(DEFAULT_SCAN_POLICY).map_err(|error| error.message().to_owned())?;
-    let scan_policy = policy(
+    let scan_policy = input(
         "--scan-policy",
         args.scan_policy.as_deref(),
         DEFAULT_SCAN_POLICY,
@@ -99,12 +102,19 @@ pub fn run(
     let target = out
         .map(|path| guard.authorize(path, Use::NewFile))
         .transpose()?;
-    let graph_policy = policy(
+    let graph_policy = input(
         "--graph-policy",
         args.graph_policy.as_deref(),
         DEFAULT_POLICY,
         guard,
         |text| GraphPolicy::from_toml(text).map_err(|error| error.message().to_owned()),
+    )?;
+    let tasks = input(
+        "--tasks",
+        args.tasks.as_deref(),
+        "[]",
+        guard,
+        QueueTasks::from_json,
     )?;
     let (tree, root) = open(&args.folder.ok_or(USAGE)?, guard)?;
     let place = Place {
@@ -126,7 +136,7 @@ pub fn run(
     if memory.is_some_and(|store| store.place.overlaps(&place)) {
         return Err("--memory must be a folder apart from the workspace".to_owned());
     }
-    let scanned = scan_with_memory(&graph_policy, &scan_policy, place, &tree, memory);
+    let scanned = scan_with_tasks(&graph_policy, &scan_policy, place, &tree, memory, &tasks);
     let record = to_record_graph_v1(&scanned.graph)
         .map_err(|error| format!("the graph does not fit record.graph.v1: {error}"))?;
     let mut document = serde_json::to_string(&record).map_err(|error| error.to_string())?;
@@ -155,7 +165,8 @@ fn create_private(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
-fn policy<T>(
+/// A file the command reads, or `default` without its flag.
+fn input<T>(
     flag: &str,
     path: Option<&Path>,
     default: &str,

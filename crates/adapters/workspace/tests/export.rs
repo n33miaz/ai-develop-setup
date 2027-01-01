@@ -634,3 +634,31 @@ fn judges_the_names_that_dot_dot_takes_out_of_a_path() {
     }
     assert!(!folder.join("new.json").exists());
 }
+
+#[test]
+fn adds_the_tasks_of_a_record_list_without_their_titles() {
+    let root = scratch("export-tasks-root");
+    file(&root, "plan.md", "text");
+    let folder = scratch("export-tasks");
+    let record = r#"[{"version":3,"id":"task-01","queue_id":"queue-01",
+        "origin":{"kind":"manual","request_id":"request-01"},
+        "title":"Quietly review `plan.md`","workspace_alias":"docs","tool":null,
+        "state":"queued","attempts":0,"attempt_limit":1,
+        "created_at":"2030-01-02T03:04:05Z","updated_at":"2030-01-02T03:04:05Z"}]"#;
+    file(&folder, "tasks.json", record);
+    file(&folder, "broken.json", r#"[{"title":"Quietly"#);
+    let run = |name: &str| {
+        let path = folder.join(name);
+        export(&[root.as_os_str(), "--tasks".as_ref(), path.as_os_str()])
+    };
+
+    let output = run("tasks.json");
+    let document = document(&output);
+    assert_eq!(ids(&document), ["plan.md", "task-01"]);
+    assert_eq!(document["edges"][0]["kind"], "name");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("Quietly"));
+
+    let broken = run("broken.json");
+    refused(&broken, "--tasks: not a list of queue task records");
+    assert!(!String::from_utf8_lossy(&broken.stderr).contains("Quietly"));
+}
