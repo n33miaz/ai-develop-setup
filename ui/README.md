@@ -304,6 +304,10 @@ corre, se ela falha ou se o daemon não tem o comando, o painel avisa.
 
 Acima de **Uso e contas**, o painel mostra as contagens da [caixa de entrada do dono](../docs/inbox.md#contagens-no-painel) por urgência e por idade. No modo conectado a interface envia `inbox.get` a cada conexão e a cada `VITE_INBOX_REFRESH_MS` milissegundos (padrão 60000, de 1000 a 2147483647). Sem contagem válida, ou com um daemon anterior ao comando, mostra indisponível. Em telas baixas a seção ocupa no máximo um terço da altura visível e rola por dentro.
 
+## Grafo
+
+O painel **Grafo** abre um `graph.json` escolhido neste aparelho, gravado pelo [`ads-graph-export`](../crates/adapters/workspace/README.md), confere o contrato e os índices das ligações e desenha o layout de forças em um canvas, sempre com o grafo inteiro à vista. O arquivo não é enviado a lugar nenhum; acima de 64 MB é recusado. Arrastar, aproximar, buscar e filtrar ainda não estão ligados à tela.
+
 ## Instalar a interface como aplicativo
 
 Em `ui/`, execute `npm ci`, `npm run build` e `npm run preview` para

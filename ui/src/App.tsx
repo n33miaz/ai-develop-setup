@@ -30,6 +30,7 @@ import { CommandRefusal, queueApprovals } from './api/queueApprovals'
 import { usageApi } from './api/usage'
 import { QueuePanel } from './components/QueuePanel'
 import { RemoteAccessPanel } from './components/RemoteAccessPanel'
+import { GraphPanel } from './graph/GraphPanel'
 import { ApprovalsPanel } from './components/ApprovalsPanel'
 import panel from './components/Panel.module.css'
 import { ignoreHeldPress } from './components/usePanelRequest'
@@ -643,6 +644,7 @@ export function App({
         />
       )}
       <RemoteAccessPanel />
+      <GraphPanel />
       <WorkspaceView
         client={client}
         generation={liveGeneration}
