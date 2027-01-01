@@ -415,7 +415,8 @@ fn environment_may_change_git() -> bool {
 /// It has no `permissionDecision`: `allow` would skip the permission prompt of the user. The rules
 /// of the user are matched against the new command, and a deny or ask rule applies when any
 /// subcommand matches it. So the original one stays as a subcommand, which runs only if the
-/// compactor fails: the hook cannot read every place a rule may come from.
+/// compactor fails: the hook cannot read every place a rule may come from. The compactor may fail
+/// after running the command, so the core only accepts the ones that are safe to repeat.
 pub fn answer(input: &[u8], settings: &Settings) -> Result<String, Unchanged> {
     let payload: Value = serde_json::from_slice(input).or(Err(Unchanged::Input))?;
     let text = |value: &Value| value.as_str().map(str::to_owned).ok_or(Unchanged::Input);

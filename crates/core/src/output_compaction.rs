@@ -3,6 +3,7 @@
 use ads_contracts::RecordUsageEventV1Role as Role;
 use serde::Deserialize;
 
+use crate::repeatable_command::is_repeatable;
 use crate::restricted_folders::touches_restricted;
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../defaults/output-compaction.toml");
@@ -83,6 +84,9 @@ pub enum Refusal {
     Unrecognized,
     Diff,
     NotListed,
+    /// An option that may write, run another program or is not known: the caller runs the command
+    /// again when the compactor fails.
+    NotRepeatable,
     /// The folders of the sessions were not given, so none can be told from a restricted one.
     UnknownWorkFolders,
 }
@@ -254,6 +258,9 @@ impl OutputCompactionPolicy {
         };
         if diff && !self.include_diffs {
             return Err(Refusal::Diff);
+        }
+        if !is_repeatable(parsed.command, &parsed.args) {
+            return Err(Refusal::NotRepeatable);
         }
         match parsed.command {
             Some(command) if !self.commands.contains(&command) => Err(Refusal::NotListed),
