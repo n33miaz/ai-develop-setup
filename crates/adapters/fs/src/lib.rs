@@ -8,7 +8,8 @@
 //! file, and its copy, each only with an `Allowed` decision of the caller's gate, and
 //! [`organize`] moves only the items consented in an organize plan of `ads-core`, inside the
 //! one folder the plan names, each item backed up before it moves and checked after.
-//! [`compaction`] turns the output compaction setting on and off in one agent settings file.
+//! [`compaction`] turns the output compaction setting on and off in one agent settings file, and
+//! [`settings_key`] adds and takes back one key of such a file.
 
 pub mod compaction;
 pub mod compaction_command;
@@ -25,6 +26,7 @@ pub mod organize;
 mod prepare;
 mod reason;
 mod report;
+pub mod settings_key;
 mod survey;
 mod sys;
 

@@ -22,6 +22,7 @@ O daemon compõe este executor em biblioteca. A [licença da composição local]
 | `limits.rs` | Parâmetros; os padrões ficam só em [`defaults/fs-executor.toml`](../../../defaults/fs-executor.toml). |
 | `instructions.rs` | O bloco gerenciado dos arquivos de instruções: `plan` e `apply`, fora do executor do portão, com decisão do portão de quem chama para mover ou apagar. Padrões em [`defaults/fs-instructions.toml`](../../../defaults/fs-instructions.toml). |
 | `compaction.rs` | A opção de compactação de saída num arquivo de configurações de agente: `plan_enable`, `plan_undo` e `apply`, com a cópia e a gravação de `instructions.rs`. |
+| `settings_key.rs` | Uma chave do mesmo arquivo de configurações, como a da linha de status: `plan_key`, aplicado pelo `apply` de `compaction.rs`. |
 | `organize.rs` | A aplicação de um plano de organização do núcleo na pasta que ele nomeia: relê a pasta, exige que a listagem de agora planeje o mesmo registro, copia cada item consentido para o seu local de cópia antes de movê-lo e confere o resultado; nunca apaga nem substitui. |
 
 ## Entrada
@@ -357,6 +358,15 @@ settings.plan_undo(&receipt) -> Plan                                            
 - **Formatação.** Ligar regrava o JSON com chaves em ordem alfabética e recuo padrão; `reformats` avisa quando isso muda o resto do arquivo. Os valores não mudam.
 - **Desfazer.** Devolve byte a byte a cópia registrada no `Receipt`, que quem chama guarda. É recusado se o arquivo foi editado depois (`Changed`) ou se a cópia não é a registrada (`BadBackup`); nesses casos, restaure a cópia à mão. Não consulta a política: desligar é sempre permitido. Por isso o recibo de um desfazer é recusado (`UndoReceipt`): para ligar de novo, use `plan_enable`, que consulta a política.
 - **Limite.** A regra `if` olha só o começo do comando, e a ferramenta executa o hook quando não consegue separar a linha. Por isso o programa do hook precisa consultar `decide` a cada comando: é ele que barra `git log -p`, `git status && git diff` e argumento em pasta restrita. Esse programa é o [`ads-compaction-hook`](../claude/README.md#hook-de-compactação-de-saída). Quem roda o compactador é o shell da ferramenta, não o hook: ainda não está verificado se `env` chega a ele.
+
+### Uma chave só
+
+`AgentSettings::plan_key(arquivo, edição)` ensaia o acréscimo ou a retirada de uma chave, e o mesmo `apply` grava, com as regras de arquivo, confirmação e cópia acima. A `edição` é uma função de texto para texto: as de `settings_key` e `settings_key_toml` do núcleo, ou o `enable` e o `disable` da linha de status de um adaptador. Nada chama `plan_key` ainda.
+
+- **Só um trecho.** A edição tem de acrescentar ou retirar um único trecho contínuo; outra é recusada (`NotOneStretch`). O resto do arquivo fica byte a byte como estava. `added` ou `removed` mostra só esse trecho.
+- **Valor de outro.** A recusa da edição volta em `Key` (`ForeignValue`, por exemplo), sem gravar.
+- **Desfazer.** Pela edição que retira a chave: vale mesmo que o resto do arquivo tenha mudado depois, e também faz cópia. Quem chama guarda o valor gravado. `plan_undo`, com o recibo, só serve enquanto o arquivo não mudou.
+- **Pastas das ferramentas.** Continuam recusadas: gravar nelas depende da [ADR 0041](../../../docs/adr/0041-status-line-settings-writes.md), que segue proposta.
 
 ### Comando que liga e desfaz
 

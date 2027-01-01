@@ -8,7 +8,8 @@
 //! installed or run.
 //!
 //! `plan_record` registers, in the same file and under the same rules, the program that records
-//! output sizes; it does not need the compaction to be on.
+//! output sizes; it does not need the compaction to be on. [`crate::settings_key`] plans the edit
+//! of one key under the same rules.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,6 +18,7 @@ use std::path::{Component, Path, PathBuf};
 use ads_core::cli_login;
 use ads_core::gate::{AbsPath, Decision};
 use ads_core::output_compaction::{OutputCompactionPolicy, Refusal, SettingRequest, SettingRules};
+use ads_core::settings_key::KeyError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -52,6 +54,10 @@ pub enum Error {
     BadBackup,
     /// The receipt is of an undo: only `plan_enable`, which asks the policy, turns it on.
     UndoReceipt,
+    /// The edit of one key was refused, a value set by something else included.
+    Key(KeyError),
+    /// The edit of one key is not one stretch of text added or taken out.
+    NotOneStretch,
     /// Opening, reading, copying or writing the file, as in the instructions files.
     File(instructions::Error),
 }
@@ -107,14 +113,14 @@ pub enum Change {
 
 /// What `apply` would do. Its `Debug` leaves the content of the file out.
 pub struct Plan {
-    file: PathBuf,
-    change: Change,
-    added: String,
-    removed: String,
-    reformats: bool,
-    read: Identity,
-    before: [u8; 32],
-    after: Vec<u8>,
+    pub(crate) file: PathBuf,
+    pub(crate) change: Change,
+    pub(crate) added: String,
+    pub(crate) removed: String,
+    pub(crate) reformats: bool,
+    pub(crate) read: Identity,
+    pub(crate) before: [u8; 32],
+    pub(crate) after: Vec<u8>,
 }
 
 impl Plan {
@@ -131,12 +137,13 @@ impl Plan {
         self.change
     }
 
-    /// The entries added, as JSON; empty when nothing is added.
+    /// The entries added, as JSON, or the text a key edit adds; empty when nothing is added.
     pub fn added(&self) -> &str {
         &self.added
     }
 
-    /// The earlier hook groups of this product that are replaced, as JSON; empty when none is.
+    /// The earlier hook groups of this product that are replaced, as JSON, or the text a key edit
+    /// takes out; empty when nothing is.
     pub fn removed(&self) -> &str {
         &self.removed
     }
@@ -172,7 +179,7 @@ pub struct Receipt {
 }
 
 pub struct AgentSettings {
-    files: Targets,
+    pub(crate) files: Targets,
     account_folders: Vec<AbsPath>,
 }
 
@@ -361,7 +368,7 @@ impl AgentSettings {
     }
 
     /// Every copy `apply` may make has to be a path that `plan_undo` accepts.
-    fn check_copy_paths(&self, file: &Path) -> Result<(), Error> {
+    pub(crate) fn check_copy_paths(&self, file: &Path) -> Result<(), Error> {
         let longest = self.files.longest_copy_name(file_name(file)?);
         instructions::parse_target(&file.with_file_name(longest))?;
         Ok(())
