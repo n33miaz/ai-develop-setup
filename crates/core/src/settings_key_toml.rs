@@ -73,11 +73,16 @@ pub fn remove_key(
     let lines: Vec<&str> = body.split_inclusive('\n').collect();
     let leaf = path[path.len() - 1];
     for (start, line) in lines.iter().enumerate() {
-        if line.trim_start().starts_with('#') || !line.contains(leaf) {
+        // A header or a comment is never part of the assignment, even if it names the key.
+        if line.trim_start().starts_with(['#', '[']) || !line.contains(leaf) {
             continue;
         }
         // A tool may have rewritten the value over several lines.
         for end in start + 1..=lines.len() {
+            // The cut must be the assignment itself, not the tail of an earlier value.
+            if !is_assignment(&lines[start..end].concat(), path, &wanted) {
+                continue;
+            }
             let edited = lines[..start].concat() + &lines[end..].concat();
             if edited
                 .parse::<Table>()
@@ -88,6 +93,16 @@ pub fn remove_key(
         }
     }
     Err(KeyError::UnsupportedLayout)
+}
+
+/// Whether `text` alone sets the key, dotted from any table above it, and nothing else.
+fn is_assignment(text: &str, path: &[&str], wanted: &Value) -> bool {
+    text.parse::<Table>().is_ok_and(|got| {
+        (0..path.len()).any(|skipped| {
+            let mut only = Table::new();
+            insert(&mut only, &path[skipped..], wanted.clone()).is_ok() && got == only
+        })
+    })
 }
 
 /// Checks the path holds only bare keys and the value is a single TOML value.
