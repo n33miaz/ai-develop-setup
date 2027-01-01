@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { once } from 'node:events'
+import { EventEmitter, once } from 'node:events'
 import fs from 'node:fs/promises'
 import {
   lstat,
@@ -307,11 +307,17 @@ test('the browser launch keeps the scratch fallback without a short socket path'
 })
 
 // A launcher that fails a number of times, leaving a port file behind, before it works.
-async function launchFlakyBrowser(t, failures, env) {
+async function launchFlakyBrowser(t, failures, env, unanswered = 0) {
   const fixture = await createScratchFixture()
   t.after(() => removeScratchFixture(fixture))
   t.mock.method(console, 'warn', () => {})
-  const server = createHttpServer((_request, response) => {
+  let dropped = 0
+  const server = createHttpServer((request, response) => {
+    // A browser that dies before answering leaves the request without a response.
+    if (dropped < unanswered) {
+      dropped++
+      return request.socket.destroy()
+    }
     const page = { type: 'page', webSocketDebuggerUrl: 'ws://127.0.0.1/devtools/page/test' }
     response.end(JSON.stringify([page]))
   })
@@ -326,8 +332,8 @@ async function launchFlakyBrowser(t, failures, env) {
       child: {},
       async waitForReady() {
         stalePorts.push(await readFile(devToolsPort, 'utf8').catch(() => undefined))
+        if (launch <= Math.max(failures, unanswered)) await writeFile(devToolsPort, 'stale')
         if (launch > failures) return String(server.address().port)
-        await writeFile(devToolsPort, 'stale')
         throw new Error(`launch ${launch} failed`)
       },
     }
@@ -344,6 +350,73 @@ test('a failed browser launch is retried without the earlier port', async (t) =>
   assert.equal(launches(), 2)
   assert.deepEqual(stalePorts, [undefined, undefined])
 })
+
+test('a browser that never answers the page query is launched again', async (t) => {
+  const { result, stalePorts, launches } = await launchFlakyBrowser(t, 0, {}, 1)
+  assert.equal(await result, 'ws://127.0.0.1/devtools/page/test')
+  assert.equal(launches(), 2)
+  assert.deepEqual(stalePorts, [undefined, undefined])
+})
+
+// A child that ends only on the listed signal, or never.
+function stubbornChild(endsOn) {
+  const signals = []
+  const child = Object.assign(new EventEmitter(), {
+    pid: 1,
+    exitCode: null,
+    signalCode: null,
+    kill(signal = 'SIGTERM') {
+      signals.push(signal)
+      if (signal !== endsOn) return
+      child.signalCode = signal
+      queueMicrotask(() => child.emit('exit', null, signal))
+    },
+    unref() {},
+  })
+  return { child, signals }
+}
+
+test('stopping a process that ignores the first signal forces it', { timeout: 5000 }, async () => {
+  const { child, signals } = stubbornChild('SIGKILL')
+  await stop(child, 20)
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'])
+})
+
+test('stopping a process that never exits fails by the deadline', { timeout: 5000 }, async () => {
+  const { child, signals } = stubbornChild()
+  await assert.rejects(stop(child, 20), { message: 'Test process did not exit' })
+  assert.deepEqual(signals, ['SIGTERM', 'SIGKILL'])
+  assert.equal(child.listenerCount('exit'), 0)
+})
+
+test(
+  'a process that never exits does not keep the others running',
+  { timeout: 20000 },
+  async (t) => {
+    const started = []
+    let kill
+    t.after(async () => {
+      if (kill) started[1].kill = kill
+      for (const child of started) await stop(child)
+    })
+    await assert.rejects(
+      withTestProcesses(async (start) => {
+        for (let i = 0; i < 2; i++) {
+          const { child } = start(process.execPath, ['-e', 'setTimeout(() => {}, 30000)'], {
+            env: {},
+          })
+          started.push(child)
+          await once(child, 'spawn')
+        }
+        // Processes stop in reverse order, so the second one is stopped first.
+        kill = started[1].kill
+        started[1].kill = () => true
+      }, 200),
+      { message: 'Test process did not exit' },
+    )
+    assert.ok(started[0].exitCode !== null || started[0].signalCode !== null)
+  },
+)
 
 for (const [value, attempts] of [
   [undefined, 3],
