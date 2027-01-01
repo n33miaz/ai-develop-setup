@@ -550,6 +550,88 @@ class AuditTest(Folder):
                     ".github/workflows/t.yml": "on: workflow_call\n" + job.format("npm test")})
         self.assertEqual(self.items()[0]["ci_runs_tests"]["status"], "yes")
 
+    def test_ci_metadata_naming_a_test_tool_is_not_a_test_run(self):
+        head = "on: pull_request\njobs:\n  t:\n    env:\n      REPORT_FORMAT: jest\n    steps:\n"
+        for name, body in (
+                (".github/workflows/ci.yml", head + "      - run: echo ready\n"),
+                (".github/workflows/ci.yml", head + "      - uses: owner/jest-report@v1\n        with:\n"
+                                                    "          tool: pytest\n      - run: echo ready # jest\n"),
+                (".github/workflows/ci.yml", head + "      - run: |\n          echo ready\n        env:\n"
+                                                    "          TOOL: pytest\n"),
+                (".gitlab-ci.yml", "variables:\n  TOOL: jest\nt:\n  script:\n    - echo ready\n"),
+                ("azure-pipelines.yml", "variables:\n  tool: jest\nsteps:\n  - script: echo ready\n"
+                                        "    displayName: jest report\n"),
+                (".circleci/config.yml", "jobs:\n  t:\n    steps:\n      - run:\n          name: jest report\n"
+                                         "          command: echo ready\n"),
+                ("Jenkinsfile", "environment { TOOL = 'jest' }\nstage('jest') { steps { sh 'echo ready' } }\n"
+                                "// sh 'pytest'\n")):
+            with self.subTest(name=name, body=body):
+                self.write({name: body})
+                item = self.items()[0]["ci_runs_tests"]
+                self.assertEqual(item["status"], "partial", item["evidence"])
+                (self.root / name).unlink()
+
+    def test_ci_test_commands_are_found_in_each_format(self):
+        head = "on: pull_request\njobs:\n  t:\n    steps:\n"
+        for name, body, line in (
+                (".github/workflows/ci.yml", head + "      - run: jest\n", 5),
+                (".github/workflows/ci.yml", head + "      - name: t\n        run: |\n          echo\n\n"
+                                                    "          pytest\n", 9),
+                (".gitlab-ci.yml", "t:\n  script:\n  - echo\n  - jest\n", 4),
+                (".gitlab-ci.yml", "t:\n  before_script: [pytest]\n", 2),
+                ("azure-pipelines.yml", "steps:\n- bash: jest\n", 2),
+                (".circleci/config.yml", "jobs:\n  t:\n    steps:\n      - run:\n          name: t\n"
+                                         "          command: |\n            pytest\n", 7),
+                ("Jenkinsfile", "steps {\n  sh(returnStdout: true, script: 'jest')\n}\n", 2),
+                ("Jenkinsfile", "steps {\n  sh \'\'\'\n    echo\n    pytest\n  \'\'\'\n}\n", 4)):
+            with self.subTest(name=name, body=body):
+                self.write({name: body})
+                item = self.items()[0]["ci_runs_tests"]
+                self.assertEqual((item["status"], item["evidence"]), ("yes", f"{name}:{line}"))
+                (self.root / name).unlink()
+
+    def test_only_a_github_host_is_a_github_origin(self):
+        self.repository()
+        subprocess.run(["git", "-C", str(self.root), "remote", "add", "origin", "x"], check=True)
+        for url, expected in (
+                ("https://github.com/demo/widget.git", "demo/widget"),
+                ("https://user@github.com/demo/widget", "demo/widget"),
+                ("ssh://git@github.com:22/demo/widget.git", "demo/widget"),
+                ("git@github.com:demo/widget.git", "demo/widget"),
+                ("https://git.example.test/mirror/github.com/demo/widget.git", None),
+                ("https://notgithub.com/demo/widget.git", None),
+                ("git@git.example.test:github.com/demo/widget.git", None),
+                ("https://github.com.example.test/demo/widget.git", None)):
+            with self.subTest(url):
+                subprocess.run(["git", "-C", str(self.root), "remote", "set-url", "origin", url], check=True)
+                self.assertEqual(subject.origin_repo(self.root), expected)
+
+    def test_only_a_successful_conclusion_makes_the_base_green(self):
+        self.repository()
+        for conclusion, expected in (("success", "yes"), ("neutral", "yes"), ("skipped", "yes"),
+                                     ("stale", "unknown")):
+            with self.subTest(conclusion):
+                items, result = self.items(repo="owner/name", gh=fake_gh(conclusion))
+                item = items["base_branch_green"]
+                self.assertEqual((item["status"], result["transient"]), (expected, expected == "unknown"),
+                                 item["evidence"])
+
+    def test_lanes_read_failure_is_not_reused(self):
+        self.repository()
+        out, lanes, real = self.temp / "out", self.temp / "lanes.jsonl", io.open
+        lanes.write_text("".join(json.dumps({"lane": name}) + "\n" for name in "abcde"), encoding="utf-8")
+
+        def deny(file, *args, **kwargs):
+            if str(file) == str(lanes):
+                raise PermissionError("denied")
+            return real(file, *args, **kwargs)
+
+        with mock.patch.object(builtins, "open", deny), mock.patch.object(io, "open", deny):
+            items, result = self.items(repo="owner/name", lanes=str(lanes), out=out, now=NOW)
+        self.assertEqual((items["low_redo_rate"]["status"], result["transient"]), ("unknown", True))
+        items, result = self.items(repo="owner/name", lanes=str(lanes), out=out, now=NOW)
+        self.assertEqual((result["reused"], items["low_redo_rate"]["status"]), (False, "yes"))
+
     def test_entry_limit_stops_the_enumeration(self):
         self.write({f"{number}.py": "" for number in range(5)})
         real, pulled = os.scandir, []

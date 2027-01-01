@@ -269,8 +269,64 @@ def pull_request_files(texts: dict[str, str], params: dict) -> list[str]:
     return sorted(active)
 
 
+def yaml_commands(text: str, keys: list[str], under: str | None):
+    """(line number, text) of the values of the keys that a CI system executes."""
+    lines = text.split("\n")
+    key_line = re.compile(r"""((?:-\s+)*)["']?([\w.-]+)["']?\s*:(?:\s+(.*))?$""")
+    parents: list[tuple[int, str]] = []
+    column = None  # of the executed key whose value goes on in the next lines
+    for number, line in enumerate(lines, 1):
+        body = line.lstrip(" ")
+        indent = len(line) - len(body)
+        if column is not None:
+            if not body.strip() or body.startswith("#") or indent > column or (indent == column and listed
+                                                                               and body.startswith("-")):
+                yield number, re.sub(r"^-\s+", "", body)
+                continue
+            column = None
+        match = key_line.match(body.rstrip())
+        if not match:
+            continue
+        found = indent + len(match[1])
+        while parents and parents[-1][0] >= found:
+            parents.pop()
+        executed = match[2] in keys and (not under or any(key == under for _, key in parents))
+        parents.append((found, match[2]))
+        if not executed:
+            continue
+        value = re.sub(r"^&\S+\s*", "", (match[3] or "").strip())
+        after = next((other.strip() for other in lines[number:] if other.strip()
+                      and not other.lstrip().startswith("#")), "")
+        # A mapping holds its command under another of the keys.
+        if not value and key_line.match(after) and not after.startswith("-"):
+            continue
+        column, listed = found, not value
+        if value and value[0] not in "|>":
+            yield number, value if value[0] in "\"'" else re.sub(r"\s#.*", "", value)
+
+
+def groovy_commands(text: str, steps: list[str]):
+    """(line number, text) of the scripts handed to the shell steps of a Jenkinsfile."""
+    pattern = (rf"""\b(?:{"|".join(map(re.escape, steps))})\b(?:[ \t]*\(\s*|[ \t]+)(?:\w+\s*:\s*\w+\s*,\s*)*"""
+               r"""(?:script\s*:\s*)?('''|\"\"\"|'|")((?:\\.|(?!\1).)*)\1""")
+    for match in re.finditer(pattern, text, re.DOTALL):
+        if "//" in text[text.rfind("\n", 0, match.start()) + 1:match.start()]:
+            continue
+        first = text.count("\n", 0, match.start(2)) + 1
+        yield from enumerate(match[2].split("\n"), first)
+
+
+def ci_commands(name: str, text: str, params: dict):
+    for rule in params["ci"]["command_fields"]:
+        if fnmatch.fnmatchcase(name, rule["file"]):
+            if rule.get("groovy"):
+                return groovy_commands(text, rule["keys"])
+            return yaml_commands(text, rule["keys"], rule.get("under"))
+    return iter(())
+
+
 def runs_tests(line: str, params: dict) -> bool:
-    if line.lstrip().startswith(("#", "//", "- name:", "name:")):
+    if line.lstrip().startswith(("#", "//")):
         return False
     return any(re.search(pattern, command)
                for command in re.split(r"&&|\|\||;|\|", line)
@@ -287,7 +343,7 @@ def check_ci_tests(root: Path, files: Listing, params: dict) -> tuple:
     unread = [name for name, text in read.items() if text is None]
     texts = {name: text for name, text in read.items() if text is not None}
     for name in pull_request_files(texts, params):
-        for number, line in enumerate(texts[name].split("\n"), 1):
+        for number, line in ci_commands(name, texts[name], params):
             if runs_tests(line, params):
                 return "yes", f"{name}:{number}"
     if unread:
@@ -359,7 +415,7 @@ def read_launches(path: str) -> list[dict]:
     return [record for record in records if isinstance(record, dict)]
 
 
-def check_redo_rate(lanes: str | None, project: str | None, params: dict) -> tuple[str, str]:
+def check_redo_rate(lanes: str | None, project: str | None, params: dict) -> tuple:
     rules = params["redo"]
     if not lanes:
         return "unknown", "no --lanes file given"
@@ -369,7 +425,8 @@ def check_redo_rate(lanes: str | None, project: str | None, params: dict) -> tup
     try:
         records = read_launches(path)
     except (OSError, ValueError) as exc:
-        return "unknown", f"--lanes file not readable: {type(exc).__name__}"
+        # Access may come back with the same size and time, so a failed read is not kept.
+        return "unknown", f"--lanes file not readable: {type(exc).__name__}", isinstance(exc, OSError)
     subjects = []
     for record in records:
         name = next((record[key] for key in rules["name_fields"] if isinstance(record.get(key), str)), None)
@@ -466,7 +523,9 @@ def find_base(root: Path, params: dict) -> tuple[str, str]:
 
 def origin_repo(root: Path) -> str | None:
     url = git_out(root, "remote", "get-url", "origin") if (root / ".git").exists() else ""
-    match = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
+    # The host itself, as a URL or as user@host:path; the same text inside a path is another server.
+    host = r"(?:(?:https?|ssh|git)://(?:[^/@]*@)?(?i:github\.com)(?::\d+)?/|(?:[^/@:]+@)?(?i:github\.com):/?)"
+    match = re.match(host + r"([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
     return match.group(1) if match else None
 
 
@@ -477,7 +536,7 @@ def gh_records(path: str, jq: str, token: str) -> list[dict]:
     return routine.parse_json_lines(result.stdout)
 
 
-def check_base_green(repo: str | None, ref: str, commit: str) -> tuple[str, str, bool]:
+def check_base_green(repo: str | None, ref: str, commit: str, params: dict) -> tuple[str, str, bool]:
     """Return (status, evidence, transient) from the latest runs and statuses of the base commit."""
     if not repo or not commit:
         return "unknown", "no GitHub repository or base commit", False
@@ -507,6 +566,10 @@ def check_base_green(repo: str | None, ref: str, commit: str) -> tuple[str, str,
         return "partial", f"{ref}: {waiting} pending; {url}", True
     if not results:
         return "unknown", f"{ref}: no checks recorded; {url}", True
+    unproven = sorted(f"{name} ({state})" for name, state in results
+                      if state not in params["git"]["green_conclusions"])
+    if unproven:
+        return "unknown", f"{ref}: not successful: {', '.join(unproven[:3])}; {url}", True
     return "yes", f"{ref}: {len(results)} checks without failure; {url}", False
 
 
@@ -570,7 +633,7 @@ def assess(root: Path, params: dict, repo: str | None, lanes: str | None, projec
     if not complete:
         # Transient: a folder that could not be listed now may be listable on the next run.
         checks = {key: lambda: ("unknown", "the folder could not be listed completely", True) for key in checks}
-    checks["base_branch_green"] = lambda: check_base_green(repo, ref, commit)
+    checks["base_branch_green"] = lambda: check_base_green(repo, ref, commit, params)
     checks["no_loose_work"] = lambda: check_loose_work(root, repo, ref, params)
     checks["low_redo_rate"] = lambda: check_redo_rate(lanes, project, params)
     items, transient = [], False
