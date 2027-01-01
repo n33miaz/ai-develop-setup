@@ -26,6 +26,18 @@ fn configuration_rejects_invalid_bounds_and_origins() {
 }
 
 #[test]
+fn the_pairing_code_validity_comes_from_the_configuration() {
+    for seconds in [30, 60, 600] {
+        let config = format!("pairing_code_seconds = {seconds}");
+        assert!(ApiConfig::from_toml_str(&config).is_ok(), "{config}");
+    }
+    for seconds in [0, 29, 601] {
+        let config = format!("pairing_code_seconds = {seconds}");
+        assert!(ApiConfig::from_toml_str(&config).is_err(), "{config}");
+    }
+}
+
+#[test]
 fn interface_origin_is_derived_and_overridable() {
     let defaults = ApiConfig::from_toml_str("").unwrap();
     assert_eq!(defaults.allowed_origins, ["http://127.0.0.1:5173"]);

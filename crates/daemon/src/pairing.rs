@@ -16,10 +16,13 @@ pub const PAIRING_SECONDS_FLAG: &str = "--pairing-code-seconds";
 
 /// Digits of the code, as the pairing form of the interface expects.
 pub const PAIRING_CODE_DIGITS: usize = 6;
-/// Validity proposed by ADR 0023.
-pub const DEFAULT_PAIRING_SECONDS: u64 = 300;
 pub const MIN_PAIRING_SECONDS: u64 = 30;
 pub const MAX_PAIRING_SECONDS: u64 = 600;
+
+/// Limits of the validity, for the argument and for `pairing_code_seconds` alike.
+pub(crate) fn valid_seconds(seconds: u64) -> bool {
+    (MIN_PAIRING_SECONDS..=MAX_PAIRING_SECONDS).contains(&seconds)
+}
 
 const CODES: u32 = 10u32.pow(PAIRING_CODE_DIGITS as u32);
 
@@ -57,7 +60,7 @@ impl std::error::Error for PairingError {}
 /// The user's request for a code at startup.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PairingRequest {
-    valid_for: Duration,
+    seconds: Option<u64>,
 }
 
 impl PairingRequest {
@@ -69,16 +72,20 @@ impl PairingRequest {
             return Ok(None);
         }
         let seconds = match args.next_if(|arg| arg == PAIRING_SECONDS_FLAG) {
-            Some(_) => args
-                .next()
-                .and_then(|value| value.to_str()?.parse().ok())
-                .filter(|seconds| (MIN_PAIRING_SECONDS..=MAX_PAIRING_SECONDS).contains(seconds))
-                .ok_or(PairingError::Seconds)?,
-            None => DEFAULT_PAIRING_SECONDS,
+            Some(_) => Some(
+                args.next()
+                    .and_then(|value| value.to_str()?.parse().ok())
+                    .filter(|seconds| valid_seconds(*seconds))
+                    .ok_or(PairingError::Seconds)?,
+            ),
+            None => None,
         };
-        Ok(Some(Self {
-            valid_for: Duration::from_secs(seconds),
-        }))
+        Ok(Some(Self { seconds }))
+    }
+
+    /// The argument wins over the configured validity.
+    fn valid_for(&self, configured_seconds: u64) -> Duration {
+        Duration::from_secs(self.seconds.unwrap_or(configured_seconds))
     }
 
     /// Refuses an output that is not a terminal, before anything starts.
@@ -91,9 +98,14 @@ impl PairingRequest {
     }
 
     /// Creates a code and shows it on `out`. The validity starts now.
-    pub fn show(&self, out: &mut (impl Write + IsTerminal)) -> Result<PairingCode, PairingError> {
+    pub fn show(
+        &self,
+        configured_seconds: u64,
+        out: &mut (impl Write + IsTerminal),
+    ) -> Result<PairingCode, PairingError> {
         self.check_output(out)?;
-        let code = PairingCode::generate(self.valid_for, Instant::now())?;
+        let valid_for = self.valid_for(configured_seconds);
+        let code = PairingCode::generate(valid_for, Instant::now())?;
         code.write_to(out).map_err(|_| PairingError::Output)?;
         Ok(code)
     }
@@ -171,7 +183,7 @@ fn uniform(word: u32) -> Option<u32> {
 mod tests {
     use super::*;
 
-    const VALID_FOR: Duration = Duration::from_secs(DEFAULT_PAIRING_SECONDS);
+    const VALID_FOR: Duration = Duration::from_secs(300);
 
     fn take(args: &[&str]) -> (Result<Option<PairingRequest>, PairingError>, Vec<OsString>) {
         let mut args = args.iter().map(OsString::from).peekable();
@@ -199,14 +211,14 @@ mod tests {
     }
 
     #[test]
-    fn the_validity_has_a_default_and_limits() {
+    fn the_argument_wins_over_the_configured_validity() {
         let (request, rest) = take(&[PAIRING_FLAG, "--config", "user.toml"]);
-        assert_eq!(request.unwrap().unwrap().valid_for, VALID_FOR);
+        assert_eq!(request.unwrap().unwrap().valid_for(300), VALID_FOR);
         assert_eq!(rest, ["--config", "user.toml"]);
 
         for seconds in ["30", "600"] {
             let (request, rest) = take(&[PAIRING_FLAG, PAIRING_SECONDS_FLAG, seconds]);
-            let valid_for = request.unwrap().unwrap().valid_for;
+            let valid_for = request.unwrap().unwrap().valid_for(300);
             assert_eq!(valid_for.as_secs().to_string(), seconds);
             assert!(rest.is_empty());
         }
