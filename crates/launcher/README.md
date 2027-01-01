@@ -285,14 +285,17 @@ tocado. Em seguida, um atalho registrado e intacto cujo destino não existe é r
 novo, apontando para a raiz. O `--update` faz o mesmo depois de concluir, mas não troca um lançador
 que já está lá, não faz nada com `--dry-run` e só avisa se essa etapa falhar. Um atalho que a pessoa
 apagou não volta no `--update`; um que sumiu numa troca interrompida volta, só no destino onde a
-troca começou.
+troca começou. Um diário antigo que não permite saber o destino não recria o atalho sumido no
+`--update`; a instalação com `--apply` o cria.
 
 O id do passo é o mesmo para qualquer versão. Na retomada, o passo concluído só é dado como
 `already_done` se a versão do pacote é a atual e tem recibo final; outra versão roda de novo. Se a
 execução parou depois da troca do ponteiro e antes da linha do diário, a nova execução vê a versão
 já atual e registra `already_done` sem copiar de novo, mesmo que o diário já tenha a conclusão de
 outra versão; se a nova execução traz um pacote de outra versão, a atual, quando íntegra, é
-registrada antes da troca. Assim o rollback não pula nenhuma. Uma execução sem `--package` aceita o passo
+registrada antes da troca; um recibo ainda pendente dela é conferido e finalizado. Se ela não pode
+ser lida, o passo falha sem trocar. O diário fica travado dessa leitura até o registro, e outra
+instalação ou atualização nesse intervalo é recusada. Assim o rollback não pula nenhuma. Uma execução sem `--package` aceita o passo
 no diário. Instalar a mesma versão quando ela já existe, mas não é a atual, falha sem trocar a versão.
 
 Falha ou interrupção do passo `install_package` antes da troca do ponteiro mantém a versão anterior
@@ -473,7 +476,8 @@ o status é `removed`, `already_absent`, `preserved` ou `blocked`.
   teve uma falha depois, só quando o arquivo é comum, sem link, e bate com o
   recibo do diário daquele destino (identidade, tamanho e SHA-256). Arquivo trocado, sem recibo,
   nome que não seja um `.lnk` simples ou variável ausente: `blocked`, sem apagar nada. Já ausente:
-  `already_absent`. Fora do Windows sai `blocked`.
+  `already_absent`. Se o atalho registrado em outro perfil ainda está lá, o item sai `blocked` com
+  esse caminho, para desinstalar de novo a partir dele. Fora do Windows sai `blocked`.
 - `control_folder`: apaga da pasta de controle da raiz, pelo nome exato, só `supervisor.lock`,
   `daemon.lock`, `state.json`, `restart` e `stop`, e depois a pasta vazia. Com o lançador ou o daemon
   em execução sai `blocked`, sem apagar nada; as travas ficam presas durante a remoção, e a do lançador

@@ -262,6 +262,19 @@ pub(crate) fn is_transient(error: &io::Error) -> bool {
     ) || is_held(error)
 }
 
+/// Whether a failed check proves the version missing or damaged. Any other failure says nothing
+/// about its integrity.
+pub(crate) fn is_damaged(error: &io::Error) -> bool {
+    !is_transient(error)
+        && matches!(
+            error.kind(),
+            io::ErrorKind::NotFound
+                | io::ErrorKind::InvalidData
+                | io::ErrorKind::UnexpectedEof
+                | io::ErrorKind::Other
+        )
+}
+
 #[derive(Debug)]
 pub(crate) struct ProductRoot {
     path: PathBuf,
@@ -586,6 +599,23 @@ impl ProductRoot {
         }
         self.capture_receipt_until(&target, version, Some(&expected), deadline)
             .map(drop)
+    }
+
+    /// `check_installed` for the version the pointer names: an activation that stopped before its
+    /// receipt was finalized is checked against the pending one and finalized.
+    pub(crate) fn check_activated(&self, version: &str) -> io::Result<()> {
+        let versions = self.versions_dir();
+        let pending = versions.join(format!(".{version}.pending"));
+        let installed = versions.join(format!(".{version}.receipt"));
+        if !self.is_finalized(version)? && exists(&pending)? && self.pointer_names(version)? {
+            let _versions = ControlDir::open_user_owned(&versions, false)?;
+            let target = versions.join(version);
+            let expected = self.read_receipt(&pending)?;
+            let _target = ControlDir::open_user_owned(&target, false)?;
+            self.capture_receipt(&target, version, Some(&expected))?;
+            seal_receipt(&pending, &installed, version)?;
+        }
+        self.check_installed(version)
     }
 
     /// Makes an already installed `version` current again by switching only the pointer, after

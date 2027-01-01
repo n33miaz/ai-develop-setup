@@ -387,6 +387,8 @@ pub(crate) struct CheckedPackage {
     pub(crate) manifest: RecordUpdateManifestV1,
     pub(crate) source: PathBuf,
     pub(crate) limits: PackageLimits,
+    /// The installation journal of the product root.
+    pub(crate) journal: FileJournal,
 }
 
 impl CheckedPackage {
@@ -405,6 +407,27 @@ impl CheckedPackage {
                 install::copy_package(&self.manifest, &self.source, staging, self.limits)
             })
     }
+
+    /// Makes `version` current and records it. The journal stays locked from the read of the
+    /// version being replaced to that record, so no other activation can come in between.
+    fn activate(&self, version: &str) -> Result<Outcome, String> {
+        let journal_error = |error| journal_error_message(&error);
+        let dir = journal::open(&self.journal.folder).map_err(journal_error)?;
+        let mut locked = journal::Locked::open(&dir, &self.journal.file).map_err(journal_error)?;
+        record_replaced_version(self, &mut locked)?;
+        // Interrupted after the switch but before the journal line: nothing is left to do.
+        let installed = self.product.is_installed_current(version);
+        let outcome = if installed.map_err(|error| error.to_string())? {
+            Outcome::AlreadyDone
+        } else {
+            self.install().map_err(|error| error.to_string())?;
+            Outcome::Done
+        };
+        locked
+            .append_entry(PACKAGE_STEP, outcome, Some(version))
+            .map_err(journal_error)?;
+        Ok(outcome)
+    }
 }
 
 /// Runs the folder steps and installs the checked package.
@@ -413,8 +436,8 @@ pub(crate) struct PackageRunner(pub(crate) CheckedPackage, pub(crate) FolderRunn
 impl Runner for PackageRunner {
     fn run(&mut self, step: &Step) -> Result<Outcome, String> {
         let package = &self.0;
-        let version = match &step.kind {
-            StepKind::InstallPackage(version) => version,
+        match &step.kind {
+            StepKind::InstallPackage(version) => package.activate(version),
             StepKind::PlaceLauncher(version) => {
                 let placed = package.product.place_launcher(version, true);
                 let (outcome, digest) = match placed.map_err(|error| error.to_string())? {
@@ -425,22 +448,10 @@ impl Runner for PackageRunner {
                     None => return Err("the installed version has no launcher".into()),
                 };
                 self.1.placed = Some(digest);
-                return Ok(outcome);
+                Ok(outcome)
             }
-            _ => return self.1.run(step),
-        };
-        // Interrupted after the switch but before the journal line: nothing is left to do.
-        if package
-            .product
-            .is_installed_current(version)
-            .map_err(|e| e.to_string())?
-        {
-            return Ok(Outcome::AlreadyDone);
+            _ => self.1.run(step),
         }
-        package
-            .install()
-            .map(|()| Outcome::Done)
-            .map_err(|error| error.to_string())
     }
 
     fn still_valid(&mut self, step: &Step) -> bool {
@@ -478,15 +489,20 @@ pub(crate) fn record_current(locked: &mut journal::Locked, current: &str) -> io:
     locked.append_entry(PACKAGE_STEP, Outcome::AlreadyDone, Some(current))
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs once between reading the version to be replaced and recording it.
+    pub(crate) static AFTER_CURRENT_READ: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// `record_current` before a package replaces another version. A version that is missing or
-/// damaged is never recorded as active; one that cannot be checked now stops the command.
+/// damaged is never recorded as active; one that cannot be checked now stops the step.
 fn record_replaced_version(
     package: &CheckedPackage,
-    root: &Path,
-    file: &str,
+    locked: &mut journal::Locked,
 ) -> Result<(), String> {
-    let unreadable =
-        |error| format!("current version cannot be checked, nothing was changed: {error}");
+    let unreadable = |error| format!("current version cannot be checked: {error}");
     let product = &package.product;
     let PointerTarget::Named(current) = product.pointer_target().map_err(unreadable)? else {
         return Ok(());
@@ -494,15 +510,15 @@ fn record_replaced_version(
     if current == package.manifest.build.as_str() {
         return Ok(());
     }
-    match product.check_installed(&current) {
-        Ok(()) => {}
-        Err(error) if install::is_transient(&error) => return Err(unreadable(error)),
-        Err(_) => return Ok(()),
+    #[cfg(test)]
+    if let Some(hook) = AFTER_CURRENT_READ.take() {
+        hook();
     }
-    let dir = journal::open(root).map_err(|error| journal_error_message(&error))?;
-    journal::Locked::open(&dir, file)
-        .and_then(|mut locked| record_current(&mut locked, &current))
-        .map_err(|error| journal_error_message(&error))
+    match product.check_activated(&current) {
+        Ok(()) => record_current(locked, &current).map_err(|error| journal_error_message(&error)),
+        Err(error) if install::is_damaged(&error) => Ok(()),
+        Err(error) => Err(unreadable(error)),
+    }
 }
 
 /// `--package <dir> [--manifest <file>] [--public-key <file>]` of the command.
@@ -541,6 +557,10 @@ pub(crate) fn check_package(
         manifest,
         source: request.root,
         limits: request.limits,
+        journal: FileJournal {
+            folder: data.join(&config.install_dir_relative),
+            file: config.apply_journal_file.clone(),
+        },
     })
 }
 
@@ -552,6 +572,12 @@ pub(crate) struct FileJournal {
 
 impl Journal for FileJournal {
     fn record(&mut self, result: &StepResult) -> io::Result<()> {
+        // `CheckedPackage::activate` records its own completion under the lock it activates with.
+        if result.id == PACKAGE_STEP
+            && matches!(result.outcome, Outcome::Done | Outcome::AlreadyDone)
+        {
+            return Ok(());
+        }
         let dir = journal::open(&self.folder)?;
         journal::append(
             &dir,
@@ -645,7 +671,7 @@ fn apply_shortcut(
     })?;
     failed(&marker).map_err(win::StepError::Journal)?;
     win::remove(link, dir, file).map_err(|reason| win::StepError::Step {
-        journal: failed(&reason.to_string()).err(),
+        journal: failed(&win::removal_failure(link, &reason.to_string())).err(),
         reason,
     })?;
     win::apply(link, dir, file)
@@ -811,9 +837,6 @@ pub(crate) fn run_install_with(
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.to_string()),
         }
-    }
-    if let Some(package) = package.as_ref().filter(|_| !dry_run) {
-        record_replaced_version(package, &root, &config.apply_journal_file)?;
     }
     let recorded = |step: &str| {
         journal::open(&root)

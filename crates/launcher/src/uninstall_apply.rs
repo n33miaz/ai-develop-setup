@@ -162,8 +162,9 @@ fn read_journal(dir: &ControlDir, file: &str) -> io::Result<Recorded> {
     };
     Ok(Recorded {
         completed: journal.completed()?,
-        shortcuts: journal
-            .steps_that_may_have_created(|detail| detail.contains(crate::shortcuts::CREATING))?,
+        shortcuts: journal.steps_that_may_have_created(|detail| {
+            crate::shortcuts::announcement(detail).is_some()
+        })?,
         launchers: journal.completion_details(LAUNCHER_STEP)?,
         journal: Some(journal.file),
     })
@@ -387,9 +388,20 @@ fn remove_shortcut_file(
         path,
         target: std::path::PathBuf::new(),
     };
-    match crate::shortcuts::win::remove(&shortcut, dir, &config.apply_journal_file) {
-        Ok(Removal::Removed) => item(step, Status::Removed, &shortcut.path, None),
-        Ok(Removal::Absent) => item(step, Status::AlreadyAbsent, &shortcut.path, None),
+    let file = &config.apply_journal_file;
+    let removed = crate::shortcuts::win::remove(&shortcut, dir, file).and_then(|removal| {
+        let left = crate::shortcuts::win::left_elsewhere(&shortcut, dir, file)?;
+        Ok((removal, left))
+    });
+    match removed {
+        Ok((_, Some(left))) => item(
+            step,
+            Status::Blocked,
+            &left,
+            Some("a shortcut of another profile is still there; uninstall again from it"),
+        ),
+        Ok((Removal::Removed, None)) => item(step, Status::Removed, &shortcut.path, None),
+        Ok((Removal::Absent, None)) => item(step, Status::AlreadyAbsent, &shortcut.path, None),
         Err(error) => item(
             step,
             Status::Blocked,

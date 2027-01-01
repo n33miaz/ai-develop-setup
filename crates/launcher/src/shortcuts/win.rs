@@ -1,4 +1,4 @@
-use super::{CREATING, Shortcut, ShortcutLocation};
+use super::{CREATING, Shortcut, ShortcutLocation, destination_of};
 use crate::{
     installer_apply::journal_error_message,
     journal::{self, Outcome},
@@ -185,20 +185,60 @@ pub(crate) fn replacement_marker(shortcut: &Shortcut) -> io::Result<String> {
     destination(shortcut).map(|path| super::replacing_detail(&path))
 }
 
-/// Whether a replacement of the shortcut at this destination is under way. A marker that names no
-/// destination belongs to the one of the latest receipt.
+/// Whether a replacement of the shortcut at this destination is under way. One whose destination
+/// is unknown may belong to another profile, so it does not count.
 pub(crate) fn replacing_here(shortcut: &Shortcut, journal: &journal::Locked) -> io::Result<bool> {
-    let step = shortcut.step_id();
-    let Some(named) = super::replacement(journal, &step) else {
-        return Ok(false);
-    };
     let here = match destination(shortcut) {
         Ok(here) => here,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(error) => return Err(error),
     };
-    let started = named.or_else(|| journal.receipts(&step).next().and_then(destination_of));
-    Ok(started.is_none_or(|started| started == here))
+    let under_way = super::replacement(journal, &shortcut.step_id(), Some(&here));
+    Ok(matches!(under_way, Some(Some(_))))
+}
+
+/// The journal detail of a replacement that could not remove the shortcut.
+pub(crate) fn removal_failure(shortcut: &Shortcut, reason: &str) -> String {
+    destination(shortcut).map_or_else(|_| reason.to_owned(), |here| super::ended(&here, reason))
+}
+
+/// A destination other than this one where the file of a receipt of this shortcut may still be.
+pub(crate) fn left_elsewhere(
+    shortcut: &Shortcut,
+    folder: &ads_private_dir::ControlDir,
+    file: &str,
+) -> io::Result<Option<PathBuf>> {
+    let journal = journal::Locked::open(folder, file)?;
+    let here = match destination(shortcut) {
+        Ok(here) => Some(here),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    for (completed, detail) in journal.results(&shortcut.step_id()) {
+        let receipt = detail.and_then(|detail| {
+            if completed {
+                Some(detail)
+            } else {
+                super::announcement(detail)
+            }
+        });
+        let Some((receipt, there)) = receipt.and_then(|r| Some((r, destination_of(r)?))) else {
+            continue;
+        };
+        if here.as_deref() == Some(there) {
+            continue;
+        }
+        let may_be_there = match inspect(Path::new(there)) {
+            Ok(found) => {
+                found.is_some_and(|(identity, hash)| receipt == format!("{identity}{hash}:{there}"))
+            }
+            Err(_) => true,
+        };
+        if may_be_there {
+            return Ok(Some(there.into()));
+        }
+    }
+    Ok(None)
 }
 
 fn identity(file: &File) -> io::Result<String> {
@@ -237,12 +277,6 @@ enum Ensured {
     /// A recorded file is in place, but it is not the latest result of the step.
     Confirmed(String),
     Created(String),
-}
-
-// A receipt is `volume:id_low:id_high:length:sha256:destination`. Older ones stop at the hash and
-// are matched by the file alone.
-fn destination_of(receipt: &str) -> Option<&str> {
-    receipt.splitn(6, ':').nth(5)
 }
 
 /// The receipts that can vouch for the file at `destination`: the latest one made there, or
@@ -334,7 +368,8 @@ fn announced<'a>(step: &str, journal: &'a journal::Locked, destination: &str) ->
             !completed || elsewhere.is_some_and(|other| other != destination)
         })
         .filter_map(|(completed, detail)| detail.filter(|_| !completed))
-        .filter_map(|detail| detail.split_once(CREATING).map(|(_, receipt)| receipt))
+        .filter_map(super::announcement)
+        .filter(|receipt| destination_of(receipt) == Some(destination))
         .collect()
 }
 
@@ -417,7 +452,8 @@ fn ensure(shortcut: &Shortcut, journal: &mut journal::Locked) -> io::Result<Ensu
     let mut receipt = String::new();
     publish(folder, &resolved_path, &bytes, |file| {
         receipt = format!("{}{}:{destination}", identity(file)?, digest(&bytes));
-        let detail = super::unfinished(journal, &step, &format!("{CREATING}{receipt}"));
+        let text = format!("{CREATING}{receipt}");
+        let detail = super::unfinished(journal, &step, Some(destination), &text);
         journal
             .append_entry(&step, Outcome::Failed, Some(&detail))
             .map_err(|error| io::Error::new(error.kind(), journal_error_message(&error)))
@@ -443,7 +479,9 @@ pub(crate) fn apply(
             .map(|()| Outcome::Done)
             .map_err(StepError::JournalAfterDone),
         Err(reason) => {
-            let detail = super::creation_failure(&journal, shortcut, &reason.to_string());
+            let here = destination(shortcut).ok();
+            let reason_text = reason.to_string();
+            let detail = super::creation_failure(&journal, shortcut, here.as_deref(), &reason_text);
             let journal_error = journal.append(&step, Outcome::Failed, Some(&detail)).err();
             Err(StepError::Step {
                 reason,

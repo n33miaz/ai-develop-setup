@@ -327,12 +327,6 @@ impl<'a> Locked<'a> {
         })
     }
 
-    /// The detail of the latest line of `step`, whatever its outcome.
-    pub(crate) fn latest_detail(&self, step: &str) -> Option<&str> {
-        let latest = self.entries.iter().rev().find(|entry| entry.step == step)?;
-        latest.detail.as_deref()
-    }
-
     /// Whether each line of `step` completed it, and its detail, latest first.
     pub(crate) fn results(&self, step: &str) -> impl Iterator<Item = (bool, Option<&str>)> {
         self.entries

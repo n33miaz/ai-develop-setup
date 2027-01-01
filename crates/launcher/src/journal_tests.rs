@@ -305,11 +305,15 @@ fn a_locked_journal_answers_every_question_from_the_state_it_was_opened_with() {
         .unwrap();
 
     assert_eq!(locked.receipts("shortcut").collect::<Vec<_>>(), ["receipt"]);
-    assert_eq!(locked.latest_detail("shortcut"), Some("replacing"));
-    assert_eq!(locked.latest_detail("other"), None);
+    assert_eq!(latest(&locked, "shortcut"), Some("replacing"));
+    assert_eq!(latest(&locked, "other"), None);
     drop(locked);
     let locked = Locked::open(&folder, FILE).unwrap();
-    assert_eq!(locked.latest_detail("shortcut"), Some("later"));
+    assert_eq!(latest(&locked, "shortcut"), Some("later"));
+}
+
+fn latest<'a>(locked: &'a Locked, step: &str) -> Option<&'a str> {
+    locked.results(step).next().and_then(|(_, detail)| detail)
 }
 
 #[test]
