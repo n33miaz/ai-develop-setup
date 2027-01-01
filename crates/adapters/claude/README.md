@@ -228,8 +228,8 @@ sessão um papel e a permissão de publicar (padrão `false`); quem a pede não 
 - `disableAllHooks: false` vai junto e vale sobre o `true` do usuário ou do projeto; a
   configuração gerenciada pela organização ainda pode desligar o hook.
 - **Limites.** Um papel só para todas as sessões da ferramenta, com as regras do produto. O
-  daemon procura `ads-role-hook` na própria pasta, e o pacote do instalador ainda não o traz:
-  ali, com papel, nenhuma sessão abre.
+  daemon procura `ads-role-hook` na própria pasta, onde o pacote do Windows também o põe. Uma
+  versão instalada de um pacote anterior a isso não o tem: ali, com papel, nenhuma sessão abre.
 
 ## Linha de status
 

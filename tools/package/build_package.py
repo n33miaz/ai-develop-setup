@@ -22,8 +22,8 @@ de gravar qualquer coisa os caminhos fora de `urn:ads:common:relpath:1`, os que 
 255 caracteres, ou caminho que é arquivo e pasta).
 `verify-dir` faz a mesma conferência numa pasta já extraída, antes de qualquer passo de instalação: recusa arquivo
 faltando, sobrando, de tamanho ou hash diferente, link simbólico e caminho que escape da pasta. Mantenha o manifesto
-fora da pasta. `inventory` confere que o manifesto lista, na raiz do pacote, o lançador, o daemon, o host, a casca e o programa da linha de
-status do Windows (`WINDOWS_COMPONENTS`; `--component` troca a lista).
+fora da pasta. `inventory` confere que o manifesto lista, na raiz do pacote, o lançador, o daemon, o host, a casca e os programas da
+linha de status e do hook de papel do Windows (`WINDOWS_COMPONENTS`; `--component` troca a lista).
 `sign` grava ao lado do manifesto de atualização a assinatura Ed25519 dos bytes exatos dele (64 bytes em base64 padrão,
 uma linha) em `<manifesto><sufixo>`, o formato que `crates/launcher/src/verify.rs` confere; `--suffix` vale `.sig`, o
 padrão de `manifest_signature_suffix` em `defaults/installer.toml`. A chave privada é a semente de 32 bytes em base64
@@ -55,7 +55,7 @@ SEMVER = re.compile(
     r"(-" + _PRERELEASE_ID + r"(\." + _PRERELEASE_ID + r")*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?"
 )
 VERSION_MAX = 64
-WINDOWS_COMPONENTS = ("ads-launcher", "ads-daemon", "ads-ptyhost", "ads-shell", "ads-status-line")
+WINDOWS_COMPONENTS = ("ads-launcher", "ads-daemon", "ads-ptyhost", "ads-shell", "ads-status-line", "ads-role-hook")
 EXE_SUFFIX = ".exe"
 FIXED_TIME =(1980, 1, 1, 0, 0, 0)
 CHUNK = 1 << 20
