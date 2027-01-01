@@ -6,7 +6,6 @@
 //! This file holds what both dialects read alike. `posix` and `powershell` each have their own
 //! main loop, so a rule of one dialect cannot reach the other.
 
-use std::ops::Range;
 use std::rc::Rc;
 
 use serde::Deserialize;
@@ -18,6 +17,8 @@ mod tests;
 
 use posix::{CaseArm, Heredoc, Region};
 
+pub(super) use posix::PREFIX;
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum Dialect {
@@ -25,31 +26,32 @@ pub enum Dialect {
     Powershell,
 }
 
-/// Simple commands and bodies of one script, substitutions included. A body is text that runs
-/// nothing by itself: a heredoc, a here-string or a PowerShell expression that starts with a string.
+/// Simple commands of one script, substitutions included, each with the texts that it receives.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Script {
+    /// A command without words holds text that no command here receives: the input of a group or of
+    /// nothing, or a PowerShell expression that starts with a string.
     pub commands: Vec<Vec<String>>,
-    pub bodies: Vec<String>,
-    /// For each command, the ones substituted into it.
-    pub fed: Vec<Range<usize>>,
-    /// For each command, whether its words may hold a value set elsewhere, as `$m` does.
-    pub expands: Vec<bool>,
-    /// Commands substituted by bodies, which belong to no single command.
-    pub loose: Vec<usize>,
+    /// For each command, its heredocs, its here-strings and the text of each `"$(cat <<'EOF' ...)"`.
+    pub bodies: Vec<Vec<String>>,
+    /// For each word of each command, whether it is literal text that reaches the command as it is;
+    /// see `is_literal` and `arrives`.
+    pub literal: Vec<Vec<bool>>,
+    /// For each command with its input redirected, whether that is one literal heredoc or string.
+    pub input: Vec<Option<bool>>,
+    /// Whether a redirection writes into a file.
+    pub writes: bool,
     /// Part of the input was not split, or shells read it differently: callers must fail closed.
     pub incomplete: bool,
 }
 
 impl Script {
     fn absorb(&mut self, inner: Script) {
-        let by = self.commands.len();
         self.commands.extend(inner.commands);
         self.bodies.extend(inner.bodies);
-        let moved = |r: Range<usize>| r.start + by..r.end + by;
-        self.fed.extend(inner.fed.into_iter().map(moved));
-        self.expands.extend(inner.expands);
-        self.loose.extend(inner.loose.into_iter().map(|i| i + by));
+        self.literal.extend(inner.literal);
+        self.input.extend(inner.input);
+        self.writes |= inner.writes;
         self.incomplete |= inner.incomplete;
     }
 }
@@ -67,6 +69,31 @@ pub fn parse_cmd(input: &str, depth: u32) -> Script {
     lexer.read()
 }
 
+/// Whether each piece of the word `text` is on the list of its shell, which keeps it as it is:
+/// quoted text without an expansion, bare letters, digits and `plain`, and `\'` with `escapes`. The two errors are not
+/// equal: text that is not in the command must never be read as if it were; a literal text in an
+/// unusual form may be refused, as the refusal says how to write it.
+fn is_literal(text: &str, plain: &str, escapes: bool) -> bool {
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        rest = &rest[c.len_utf8()..];
+        if matches!(c, '\'' | '"') {
+            let Some((quoted, after)) = rest.split_once(c) else {
+                return false;
+            };
+            if c == '"' && quoted.contains(['$', '`']) {
+                return false;
+            }
+            rest = after;
+        } else if escapes && c == '\\' && rest.starts_with('\'') {
+            rest = &rest[1..];
+        } else if !(c.is_alphanumeric() || plain.contains(c)) {
+            return false;
+        }
+    }
+    true
+}
+
 /// Deepest nesting of substitutions, quotes and expansions that is still scanned.
 const NEST_LIMIT: u32 = 32;
 
@@ -79,10 +106,13 @@ struct Lexer {
     depth: u32,
     out: Script,
     words: Vec<String>,
-    /// Commands from here on were substituted into the command being read.
-    fed_from: usize,
-    /// The command being read has a `${...}`, which leaves nothing in its word.
-    has_braced: bool,
+    literal: Vec<bool>,
+    /// Start of the word being read.
+    start: usize,
+    /// Entry of `Script::input` for the command being read.
+    input: Option<bool>,
+    /// The same for `Script::bodies`; a heredoc is added when its lines are read.
+    bodies: Vec<String>,
     plain: Vec<bool>,
     word: Option<String>,
     /// Quotes, escapes or expansions made part of the word.
@@ -140,8 +170,10 @@ impl Lexer {
             depth,
             out: Script::default(),
             words: Vec::new(),
-            fed_from: 0,
-            has_braced: false,
+            literal: Vec::new(),
+            start: pos,
+            input: None,
+            bodies: Vec::new(),
             plain: Vec::new(),
             word: None,
             quoted: false,
@@ -204,44 +236,50 @@ impl Lexer {
         let Some(word) = self.word.take() else {
             return;
         };
+        let literal = match self.dialect {
+            Dialect::Posix => self.ends_literal_posix(),
+            Dialect::Powershell => self.ends_literal_powershell(&word),
+        };
         if self.skip_word {
             self.skip_word = false;
             if std::mem::take(&mut self.here_word) {
-                self.out.bodies.push(word);
+                self.input = self.input.map(|one| one && literal);
+                self.bodies.push(word);
             }
             return;
         }
         match self.dialect {
-            Dialect::Posix => self.add_posix_word(word, quoted),
-            Dialect::Powershell => self.add_word(word, quoted),
+            Dialect::Posix => self.add_posix_word(word, quoted, literal),
+            Dialect::Powershell => self.add_powershell_word(word, quoted, literal),
         }
     }
 
-    fn add_word(&mut self, word: String, quoted: bool) {
+    fn add_word(&mut self, word: String, quoted: bool, literal: bool) {
         self.words.push(word);
         self.plain.push(!quoted);
+        self.literal.push(literal);
     }
 
     fn flush_words(&mut self) {
         self.plain.clear();
         let split_at = self.split_at.take();
         self.skipped(split_at.is_none_or(|n| self.words.len() <= n));
-        if std::mem::take(&mut self.text) {
-            self.has_braced = false;
-            let words = self.words.drain(..).filter(|w| !w.is_empty());
-            self.out.bodies.extend(words);
-            let end = self.out.commands.len();
-            self.out.loose.extend(self.fed_from..end);
-            self.fed_from = end;
+        let literal = std::mem::take(&mut self.literal);
+        let input = self.input.take();
+        // Those without a command are the last ones.
+        for doc in (self.pending.iter_mut().rev()).take_while(|doc| doc.command.is_none()) {
+            doc.command = Some(self.out.commands.len());
         }
-        if !self.words.is_empty() {
-            let splats = self.dialect == Dialect::Powershell;
-            let expands = std::mem::take(&mut self.has_braced)
-                || (self.words.iter()).any(|w| w.contains('$') || (splats && w.starts_with('@')));
-            self.out.expands.push(expands);
-            self.out.fed.push(self.fed_from..self.out.commands.len());
+        let mut bodies = std::mem::take(&mut self.bodies);
+        let text = std::mem::take(&mut self.text);
+        if text {
+            bodies.extend(self.words.drain(..).filter(|w| !w.is_empty()));
+        }
+        if text || !self.words.is_empty() || input.is_some() {
+            self.out.literal.push(literal);
+            self.out.input.push(input);
+            self.out.bodies.push(bodies);
             self.out.commands.push(std::mem::take(&mut self.words));
-            self.fed_from = self.out.commands.len();
         }
     }
 
@@ -272,19 +310,6 @@ impl Lexer {
         }
     }
 
-    fn until_quote(&mut self, quote: char) -> String {
-        let mut text = String::new();
-        while let Some(c) = self.peek(0) {
-            self.pos += 1;
-            if c == quote {
-                return text;
-            }
-            text.push(c);
-        }
-        self.skipped(false);
-        text
-    }
-
     fn hex_digits(&mut self, max: usize, radix: u32) -> Option<u32> {
         let mut value = 0u32;
         let mut count = 0;
@@ -302,6 +327,8 @@ impl Lexer {
     }
 
     fn read(mut self) -> Script {
+        self.out.incomplete =
+            self.dialect == Dialect::Powershell && powershell::has_lone_return(&self.src);
         self.run();
         self.out
     }
@@ -317,6 +344,18 @@ impl Lexer {
     fn expanded(&mut self) {
         self.touch();
         self.quoted = true;
+    }
+
+    /// Note whether the operator before the cursor, which starts with `c`, writes into a file and
+    /// not into a stream or `null`. The target starts after `blanks`.
+    fn file_target(&mut self, c: char, blanks: usize, null: &str) {
+        let rest = &self.src[self.pos + blanks..];
+        let ends = |c: &&char| !c.is_whitespace() && !";&|()<>".contains(**c);
+        let target: String = rest.iter().take_while(ends).collect();
+        let last = self.src[self.pos - 1];
+        let stream = last == '&' && target.chars().all(|c| c.is_ascii_digit());
+        let writes = c == '>' || last == '>';
+        self.out.writes |= self.skip_word && writes && !stream && target != null;
     }
 
     /// Body of the `(...)` at the cursor, found by lexing it with the same rules as
@@ -348,7 +387,6 @@ impl Lexer {
 
     /// Text after the `{` of a `${...}` at the cursor.
     fn braced(&mut self, in_double_quotes: bool) {
-        self.has_braced = true;
         if self.nest >= NEST_LIMIT {
             self.skipped(false);
             self.pos = self.src.len();

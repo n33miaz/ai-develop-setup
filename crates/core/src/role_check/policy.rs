@@ -2,16 +2,38 @@
 //! Pure: nothing is read, run or written. A decision never carries the command or the path.
 
 use std::collections::BTreeMap;
+use std::ops::Range;
 
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 use super::event::EventSettings;
-use super::shell::{Dialect, Script, parse, parse_cmd};
+use super::shell::{Dialect, PREFIX, Script, parse, parse_cmd};
 
 pub const DEFAULT_POLICY: &str = include_str!("../../../../defaults/role-check.toml");
 
 /// Substitutions and nested shells deeper than this count as unread.
 const DEPTH: u32 = 8;
+
+/// The devices that are read as the standard input; any other one is unread.
+const INPUTS: [&str; 3] = ["dev/stdin", "dev/fd/0", "proc/self/fd/0"];
+
+/// What may start a command in the text for `cmd`, beside the programs of the configuration: the
+/// builtins that start nothing, then the programs with rules of their own here.
+const CMD_BUILTINS: [&str; 10] = [
+    "cd", "chdir", "cls", "dir", "echo", "md", "mkdir", "type", "ver", "vol",
+];
+const PROGRAMS: [&str; 10] = [
+    "bash",
+    "cmd",
+    "dash",
+    "env",
+    "git",
+    "ksh",
+    "powershell",
+    "pwsh",
+    "sh",
+    "zsh",
+];
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
@@ -80,7 +102,12 @@ fn guidance(rule: Rule) -> &'static str {
         Rule::CoauthorTrailer => "remove the co-author trailer from the commit message",
         Rule::CommitFlag => "remove the forbidden option from the commit",
         Rule::CoordinatorProductEdit => "a coordinator does not edit product code; delegate it",
-        Rule::UnparsedCommand => "the command could not be read in full; write it more simply",
+        Rule::UnparsedCommand => {
+            "the command could not be read in full; write it more simply, and give a commit its \
+             message literally with `-m`, with `-F -` and one here-document, or with \
+             `git commit -F <file>` in a call of its own; in PowerShell, a message with a `\"` \
+             goes in a file"
+        }
     }
 }
 
@@ -103,15 +130,14 @@ impl Call {
     }
 
     fn decision(&self) -> Decision {
-        let reason = guidance;
         match (self.denied, self.warned) {
             (Some(rule), _) => Decision::Deny {
                 rule,
-                reason: reason(rule),
+                reason: guidance(rule),
             },
             (None, Some(rule)) => Decision::Warn {
                 rule,
-                reason: reason(rule),
+                reason: guidance(rule),
             },
             (None, None) => Decision::Allow,
         }
@@ -181,6 +207,40 @@ fn program(word: &str) -> String {
         .unwrap_or(name)
 }
 
+/// The components of `path` without the empty and `.` ones, with each `..` applied.
+fn components(path: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => _ = parts.pop(),
+            _ => parts.push(part),
+        }
+    }
+    parts
+}
+
+/// `file` when it is an ordinary one, `-` for the standard input and nothing for another device.
+/// The current folder is not known and may be `/`, so a relative path into `dev` or `proc` is
+/// ordinary only when it starts with `./` and its name has a dot, which no such device has. That
+/// folder may also be `/dev` or one in it, so the relative name of a descriptor is not ordinary.
+fn source(file: &str) -> Option<&str> {
+    let path = file.replace('\\', "/").to_lowercase();
+    let parts = components(&path);
+    let device = matches!(parts.first(), Some(&("dev" | "proc")));
+    let here = path.starts_with("./") && !path.split('/').any(|part| part == "..");
+    let relative = !path.starts_with('/') && path.get(1..3) != Some(":/");
+    let digits = |name: &str| name.chars().all(|c| c.is_ascii_digit());
+    if relative && (parts.last()).is_some_and(|name| *name == "stdin" || digits(name)) {
+        return None;
+    }
+    if !device || (here && parts.last().is_some_and(|name| name.contains('.'))) {
+        return Some(file);
+    }
+    let input = path.starts_with('/') && INPUTS.contains(&parts.join("/").as_str());
+    input.then_some("-")
+}
+
 fn is_assignment(word: &str) -> bool {
     word.split_once('=').is_some_and(|(name, _)| {
         let name = name.strip_suffix('+').unwrap_or(name);
@@ -192,111 +252,100 @@ fn is_assignment(word: &str) -> bool {
 fn bare(mut words: &[String]) -> &[String] {
     loop {
         words = match words {
-            [first, rest @ ..]
-                if is_assignment(first)
-                    || matches!(
-                        first.as_str(),
-                        "if" | "then"
-                            | "elif"
-                            | "else"
-                            | "do"
-                            | "while"
-                            | "until"
-                            | "!"
-                            | "{"
-                            | "}"
-                    ) =>
-            {
-                rest
-            }
+            [first, rest @ ..] if is_assignment(first) || PREFIX.contains(&first.as_str()) => rest,
             [target, op, rest @ ..] if target.starts_with('$') && op.ends_with('=') => rest,
             _ => return words,
         };
     }
 }
 
-/// The value written together with its option, as in `--trailer=x` or `-amx`.
-fn attached_value(arg: &str) -> &str {
-    let value = match arg.strip_prefix("--") {
-        Some(long) => long.split_once('=').map(|(_, value)| value),
-        None => arg
-            .strip_prefix('-')
-            .and_then(|cluster| cluster.split_once('m'))
-            .map(|(_, value)| value),
+/// What an option takes, which for `git commit` tells where the message comes from.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Takes {
+    Nothing,
+    /// A value only when it is written with the option.
+    Attached,
+    /// Text of the command itself that is not the message.
+    Text,
+    /// The message.
+    Message,
+    /// The file of the message, or standard input as `-`.
+    File,
+    /// Not read. It is listed because a shortened name may fit it too.
+    Refused,
+}
+
+/// Every long option of `git commit`, the short ones that are read and those that name another
+/// source of the message, which only `-m` and `-F` do here.
+const COMMIT: &[(Takes, &str)] = &[
+    (
+        Takes::Nothing,
+        "-a --all --allow-empty --allow-empty-message --amend --dry-run -i --include -n --no-edit \
+         --no-gpg-sign --no-verify -o --only -q --quiet --reset-author -s --signoff -v --verbose",
+    ),
+    (Takes::Attached, "-S --gpg-sign -u --untracked-files"),
+    (
+        Takes::Text,
+        "--author --cleanup --date --inter-hunk-context --pathspec-from-file \
+         --trailer -U --unified",
+    ),
+    (Takes::Message, "-m --message"),
+    (Takes::File, "-F --file"),
+    (
+        Takes::Refused,
+        "-C --reuse-message -c --reedit-message --fixup --squash -t --template \
+         --ahead-behind --branch --edit --interactive --long --null --patch \
+         --pathspec-file-nul --porcelain --post-rewrite --short --status --verify \
+         --no-ahead-behind --no-all --no-allow-empty --no-allow-empty-message --no-amend \
+         --no-author --no-branch --no-cleanup --no-date --no-dry-run --no-file --no-fixup \
+         --no-include --no-interactive --no-long --no-message --no-null --no-only \
+         --no-patch --no-pathspec-file-nul --no-pathspec-from-file --no-porcelain \
+         --no-post-rewrite --no-quiet --no-reedit-message --no-reset-author \
+         --no-reuse-message --no-short --no-signoff --no-squash --no-status --no-template \
+         --no-untracked-files --no-verbose",
+    ),
+];
+
+/// The same for `env`. `-S` is not here: it splits one argument into a command line.
+const ENV: &[(Takes, &str)] = &[
+    (Takes::Nothing, "-0 --null -i --ignore-environment -v"),
+    (Takes::Text, "-u --unset -C --chdir"),
+];
+
+/// Full name of each option in `arg`, then the kind and attached value of the last one. An option
+/// that `known` does not have keeps the name as written, without a kind.
+fn read_option<'a>(
+    arg: &'a str,
+    known: &[(Takes, &str)],
+) -> (Vec<String>, Option<Takes>, Option<&'a str>) {
+    // A long option may be cut short; one that is not exact and fits several is not known.
+    let full = |name: &str| {
+        let names =
+            (known.iter()).flat_map(|(takes, names)| names.split(' ').map(move |n| (n, *takes)));
+        let fits: Vec<_> = names.filter(|(known, _)| known.starts_with(name)).collect();
+        let exact = fits.iter().find(|(known, _)| *known == name);
+        let only = fits.first().filter(|_| fits.len() == 1);
+        let (known, takes) = exact.or(only).copied().unzip();
+        let takes = takes.filter(|takes| *takes != Takes::Refused);
+        (known.unwrap_or(name).to_owned(), takes)
     };
-    value.unwrap_or(arg)
-}
-
-/// Whether a `git commit` argument names a file to read, alone or after other short options.
-fn reads_file(arg: &str) -> bool {
-    match arg.strip_prefix("--") {
-        Some(long) => {
-            let name = long.split('=').next().unwrap_or(long);
-            name.len() > 1 && "file".starts_with(name)
-        }
-        // The rest of a cluster is the value of the first option that takes one.
-        None => arg
-            .strip_prefix('-')
-            .is_some_and(|cluster| cluster.chars().find(|c| "mcCtFSu".contains(*c)) == Some('F')),
+    if arg.starts_with("--") {
+        let (name, value) = arg.split_once('=').unzip();
+        let (name, takes) = full(name.unwrap_or(arg));
+        let takes = takes.filter(|t| value.is_none() || *t != Takes::Nothing);
+        return (vec![name], takes, value);
     }
-}
-
-/// Output longer than this is cut: a repeated format grows with the square of the command.
-const PRINTED_MAX: usize = 1 << 20;
-
-/// What `printf` or `echo` would write, so a field composed from parts is read whole.
-fn printed(words: &[String]) -> Option<String> {
-    let at = words
-        .iter()
-        .position(|w| matches!(program(w).as_str(), "printf" | "echo" | "write-output"))?;
-    let mut args = &words[at + 1..];
-    if program(&words[at]) != "printf" {
-        while args
-            .first()
-            .is_some_and(|a| matches!(a.as_str(), "-n" | "-e" | "-E"))
-        {
-            args = &args[1..];
-        }
-        return Some(args.join(" "));
-    }
-    let (format, args) = after_marker(args).split_first()?;
-    let format = format.replace("\\n", "\n");
-    let mut args = args.iter();
-    let mut out = String::new();
-    loop {
-        let left = args.len();
-        fill(&mut out, &format, &mut args);
-        if args.len() == 0 || args.len() == left || out.len() > PRINTED_MAX {
-            return Some(out);
+    let mut names = Vec::new();
+    // The rest of a cluster is the value of the first option that takes one.
+    for (at, c) in arg.char_indices().skip(1).filter(|_| arg.starts_with('-')) {
+        let (name, option) = full(&format!("-{c}"));
+        names.push(name);
+        if option != Some(Takes::Nothing) {
+            let value = &arg[at + c.len_utf8()..];
+            return (names, option, Some(value).filter(|value| !value.is_empty()));
         }
     }
-}
-
-/// One pass of a `printf` format; each conversion takes the next argument as text.
-fn fill(out: &mut String, format: &str, args: &mut std::slice::Iter<'_, String>) {
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
-            continue;
-        }
-        for c in chars.by_ref() {
-            match c {
-                '-' | '+' | ' ' | '#' | '.' | '0'..='9' => {}
-                '*' => {
-                    args.next();
-                }
-                '%' => {
-                    out.push('%');
-                    break;
-                }
-                _ => {
-                    out.push_str(args.next().map_or("", String::as_str));
-                    break;
-                }
-            }
-        }
-    }
+    (names, Some(Takes::Nothing), None)
 }
 
 /// The arguments of a builtin after its end-of-options marker, when it has one.
@@ -307,187 +356,204 @@ fn after_marker(args: &[String]) -> &[String] {
     }
 }
 
-/// Whether the options of `env` ask it to split a string.
-fn env_splits(args: &[String]) -> bool {
+/// What a program was asked to run, by its place in the arguments.
+enum Operand {
+    Text(Range<usize>),
+    File(usize),
+    Input,
+    /// A command that is read on its own; the arguments up to here choose it.
+    Command(usize),
+}
+
+fn env_operand(args: &[String], unread: &mut bool) -> Operand {
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
-        if let Some(long) = arg.strip_prefix("--") {
-            let name = long.split('=').next().unwrap_or(long);
-            if !name.is_empty() && "split-string".starts_with(name) {
-                return true;
-            }
-            if matches!(long, "unset" | "chdir") {
-                rest.next();
-            }
-        } else if let Some(cluster) = arg.strip_prefix('-') {
-            for (at, option) in cluster.char_indices() {
-                match option {
-                    'S' => return true,
-                    // The value is the rest of the cluster or the next argument.
-                    'u' | 'C' => {
-                        if at + 1 == cluster.len() {
-                            rest.next();
-                        }
-                        break;
-                    }
-                    _ => {}
-                }
-            }
-        } else if !is_assignment(arg) {
+        if arg == "--" {
+            rest.find(|arg| !arg.contains('='));
             break;
         }
+        match read_option(arg, ENV) {
+            (_, None, _) => *unread = true,
+            (_, Some(Takes::Text), None) => _ = rest.next(),
+            _ if arg.starts_with('-') || arg.contains('=') => {}
+            _ => break,
+        }
     }
-    false
+    Operand::Command(args.len() - rest.len())
 }
 
-/// What a shell was asked to run.
-enum Operand<'a> {
-    Text(String),
-    File(&'a str),
-    Input,
-}
-
-fn posix_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> {
-    const SWITCHES: [&str; 10] = [
-        "debugger",
-        "help",
-        "login",
-        "noediting",
-        "noprofile",
-        "norc",
-        "posix",
-        "restricted",
-        "verbose",
-        "version",
-    ];
+/// The options are those that every program known as `shell` reads in the same way.
+/// `others`: the operands of the other readings of `args`.
+fn posix_operand(
+    shell: &str,
+    args: &[String],
+    others: &mut Vec<Operand>,
+    unread: &mut bool,
+) -> Operand {
+    const SWITCHES: &str = "debugger help login noediting noprofile norc posix restricted verbose \
+                            version";
+    // The letters, then those whose value is the next word. `r` is left out, so that `-rcfile` is
+    // not taken for a cluster.
+    let (known, valued): (&str, &[char]) = match shell {
+        "bash" => ("acefhiklmnpstuvxBCEHPT", &['o', 'O']),
+        "zsh" => ("acefhiklmnpstuvxBCEHOPT", &['o']),
+        "ksh" => ("acefhiklmnpsuvxC", &['o']),
+        _ => ("acefilmnpsuvxCE", &['o']),
+    };
+    // The operand that ends before `end`, by the letters read so far.
+    let read = |end: usize, runs_text: bool, reads_input: bool, unread: &mut bool| {
+        if runs_text {
+            return Operand::Text(end - 1..end);
+        } else if reads_input {
+            return Operand::Input;
+        }
+        // ksh runs an operand that names no file as text.
+        let path = |c: char| c.is_alphanumeric() || "-_./".contains(c);
+        *unread |= shell == "ksh" && !args[end - 1].chars().all(path);
+        Operand::File(end - 1)
+    };
     let mut rest = args.iter();
-    let mut runs_text = false;
+    let (mut clustered, mut runs_text, mut reads_input) = (false, false, false);
     let mut operand = None;
     while let Some(arg) = rest.next() {
         if arg == "--" || arg == "-" {
             operand = rest.next();
             break;
         }
-        if let Some(long) = arg.strip_prefix("--") {
-            if matches!(long, "rcfile" | "init-file") {
-                rest.next();
-            } else if !SWITCHES.contains(&long) {
-                *unread = true;
-            }
-        } else if let Some(cluster) = arg.strip_prefix(['-', '+']) {
-            runs_text |= arg.starts_with('-') && cluster.contains('c');
-            for _ in cluster.chars().filter(|&c| c == 'o' || c == 'O') {
-                rest.next();
-            }
-        } else {
+        if !arg.starts_with(['-', '+']) {
             operand = Some(arg);
             break;
         }
+        // bash also takes a long name after one dash, but there only before the letters.
+        let name = arg.trim_start_matches('-');
+        let long = match shell {
+            "bash" => {
+                (!clustered || arg.starts_with("--"))
+                    && SWITCHES.split(' ').any(|switch| switch == name)
+            }
+            _ => matches!(arg.as_str(), "--help" | "--version"),
+        };
+        if !long {
+            clustered = true;
+            let mut letters = &arg[1..];
+            // zsh and ksh take what follows `o` in the word as its value, and ksh may find none.
+            let mut value = None;
+            if let Some(before) = letters.strip_suffix(valued) {
+                letters = before;
+                value = rest.next();
+                *unread |= value.is_some_and(|v| v.starts_with(['-', '+']));
+            }
+            *unread |= !letters.chars().all(|c| known.contains(c));
+            runs_text |= letters.contains('c');
+            reads_input |= letters.contains('s');
+            // Without a value for `o` the word is the operand, so both readings count.
+            if shell == "ksh" && value.is_some() {
+                let end = args.len() - rest.len();
+                others.push(read(end, runs_text, reads_input, unread));
+            }
+        }
     }
+    let end = args.len() - rest.len();
     match operand {
-        Some(text) if runs_text => Operand::Text(text.clone()),
-        Some(file) => Operand::File(file),
+        Some(_) => read(end, runs_text, reads_input, unread),
         None => Operand::Input,
     }
 }
 
-fn powershell_operand<'a>(args: &'a [String], unread: &mut bool) -> Operand<'a> {
-    // Each name with the shortest prefix PowerShell takes for it.
-    const VALUED: [(&str, usize); 15] = [
-        ("configurationfile", 14),
-        ("configurationname", 6),
-        ("custompipename", 3),
-        ("ep", 2),
-        ("executionpolicy", 2),
-        ("if", 2),
-        ("inputformat", 3),
-        ("of", 2),
-        ("outputformat", 1),
-        ("psconsolefile", 3),
-        ("settingsfile", 2),
-        ("version", 1),
-        ("wd", 2),
-        ("windowstyle", 1),
-        ("workingdirectory", 2),
-    ];
-    const SWITCHES: [(&str, usize); 10] = [
-        ("?", 1),
-        ("help", 1),
-        ("interactive", 1),
-        ("login", 1),
-        ("mta", 3),
-        ("noexit", 3),
-        ("nologo", 3),
-        ("noninteractive", 4),
-        ("noprofile", 3),
-        ("sta", 3),
-    ];
+/// The name of the PowerShell option `arg`: one `-` or `/`, then a letter. It is empty for any
+/// other word that PowerShell may take for an option.
+fn powershell_option(arg: &str) -> Option<String> {
+    const STARTS: [char; 5] = ['-', '/', '\u{2013}', '\u{2014}', '\u{2015}'];
+    let name =
+        (arg.strip_prefix(['-', '/'])).filter(|n| n.starts_with(|c: char| c.is_alphabetic()));
+    let option = arg.trim_start().starts_with(STARTS);
+    option.then(|| name.unwrap_or_default().to_ascii_lowercase())
+}
+
+/// Git Bash turns a word that begins with one slash into a path, so in a POSIX shell no option of
+/// `cmd`, `pwsh` or `powershell` is read from it.
+fn one_slash(dialect: Dialect, arg: &str) -> bool {
+    dialect == Dialect::Posix && arg.starts_with('/') && !arg.starts_with("//")
+}
+
+/// `shell`: `pwsh` or `powershell`, each with its own options, by their full names.
+fn powershell_operand(
+    shell: &str,
+    args: &[String],
+    dialect: Dialect,
+    unread: &mut bool,
+) -> Operand {
+    const SWITCHES: [&str; 3] = ["nologo", "noninteractive", "noprofile"];
+    // Those whose value is the next word.
+    let valued: &[&str] = match shell {
+        "pwsh" => &["executionpolicy", "workingdirectory"],
+        _ => &["executionpolicy"],
+    };
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
-        let flag = arg.to_ascii_lowercase();
-        let Some(option) = flag.strip_prefix('-') else {
-            return Operand::File(arg);
+        let at = args.len() - rest.len();
+        *unread |= one_slash(dialect, arg);
+        let Some(option) = powershell_option(arg) else {
+            // Only `pwsh` takes an operand without an option for a file.
+            return match shell {
+                "pwsh" => Operand::File(at - 1),
+                _ => Operand::Text(at - 1..args.len()),
+            };
         };
-        let option = option.strip_prefix('-').unwrap_or(option);
-        let is = |&(name, shortest): &(&str, usize)| {
-            option.len() >= shortest && name.starts_with(option)
-        };
-        if is(&("command", 1)) {
-            return Operand::Text(rest.cloned().collect::<Vec<_>>().join(" "));
-        } else if is(&("file", 1)) {
-            return rest
-                .next()
-                .map_or(Operand::Input, |file| Operand::File(file));
-        } else if is(&("encodedcommand", 1)) || option == "ec" {
-            *unread = true;
-            rest.next();
-        } else if VALUED.iter().any(is) {
-            rest.next();
-        } else if !SWITCHES.iter().any(is) {
-            *unread = true;
+        match option.as_str() {
+            "command" | "c" => {
+                return match rest.as_slice() {
+                    [text] if text == "-" => Operand::Input,
+                    _ => Operand::Text(at..args.len()),
+                };
+            }
+            "file" => return (rest.next()).map_or(Operand::Input, |_| Operand::File(at)),
+            name if valued.contains(&name) => _ = rest.next(),
+            name => *unread |= !SWITCHES.contains(&name),
         }
     }
     Operand::Input
 }
 
-fn cmd_operand(args: &[String]) -> Operand<'_> {
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
+/// `dialect`: the one of the caller. From a POSIX shell each switch needs two slashes.
+fn cmd_operand(
+    args: &[String],
+    dialect: Dialect,
+    others: &mut Vec<Operand>,
+    unread: &mut bool,
+) -> Operand {
+    const SWITCHES: [&str; 11] = [
+        "/a", "/d", "/q", "/s", "/u", "/e:on", "/e:off", "/f:on", "/f:off", "/v:on", "/v:off",
+    ];
+    for (at, arg) in args.iter().enumerate() {
+        *unread |= one_slash(dialect, arg);
         let flag = arg.to_ascii_lowercase();
-        if matches!(flag.as_str(), "/c" | "/k" | "//c" | "//k") {
-            return Operand::Text(rest.cloned().collect::<Vec<_>>().join(" "));
+        let flag = match flag.strip_prefix('/') {
+            Some(single) if dialect == Dialect::Posix && single.starts_with('/') => single,
+            _ => &flag,
+        };
+        if matches!(flag, "/c" | "/k") {
+            // After the text of `/k` the input is read too.
+            others.extend((flag == "/k").then_some(Operand::Input));
+            return Operand::Text(at + 1..args.len());
         }
-        if !flag.starts_with(['/', '-']) {
-            return Operand::File(arg);
-        }
+        *unread |= !SWITCHES.contains(&flag);
     }
     Operand::Input
 }
 
-/// Where a script writes a forbidden trailer.
-struct Trailers {
-    /// For each command, whether its words or what it prints have one.
-    written: Vec<bool>,
-    /// Whether any substituted command has one.
-    substituted: bool,
-}
-
-impl Trailers {
-    fn of(policy: &RolePolicy, script: &Script) -> Self {
-        // `printf` and `echo -e` turn a written `\n` into a line break.
-        let writes = |words: &Vec<String>| {
-            let composed = printed(words);
-            (words.iter().chain(composed.as_ref()))
-                .any(|w| policy.has_trailer(&w.replace("\\n", "\n")))
-        };
-        let written: Vec<bool> = script.commands.iter().map(writes).collect();
-        let substituted = script.loose.iter().any(|&i| written[i])
-            || (script.fed.iter()).any(|fed| written[fed.clone()].contains(&true));
-        Trailers {
-            written,
-            substituted,
-        }
-    }
+/// One script and what its commits need to know about all of its commands.
+struct Scope {
+    script: Script,
+    dialect: Dialect,
+    /// How much deeper the scripts it starts may go.
+    depth: u32,
+    /// For a nested script, whether a command that starts it expands or substitutes.
+    outer: Option<bool>,
+    /// The script is one command and no other shell starts it.
+    alone: bool,
+    /// Some command has a trailer among its words or bodies.
+    trailer: bool,
 }
 
 impl RolePolicy {
@@ -527,7 +593,7 @@ impl RolePolicy {
 
     pub fn evaluate_command(&self, session: Session, command: &str, dialect: Dialect) -> Decision {
         let mut call = Call::new(session);
-        self.script(&mut call, command, dialect, DEPTH);
+        self.script(&mut call, command, dialect, DEPTH, None, false);
         if call.unread && self.unparsed_command == Unparsed::Deny {
             self.found(&mut call, Rule::UnparsedCommand);
         }
@@ -546,50 +612,82 @@ impl RolePolicy {
         call.decision()
     }
 
-    fn script(&self, call: &mut Call, input: &str, dialect: Dialect, depth: u32) {
-        self.checked(call, parse(input, dialect, DEPTH), dialect, depth);
-    }
-
-    /// Text handed to `cmd`. It drops an unquoted `^`; quoting is gone here, so both
-    /// readings count.
-    fn cmd_script(&self, call: &mut Call, input: &str, depth: u32) {
-        let dialect = Dialect::Powershell;
-        self.checked(call, parse_cmd(input, DEPTH), dialect, depth);
-        if input.contains('^') {
-            let dropped = parse_cmd(&input.replace('^', ""), DEPTH);
-            self.checked(call, dropped, dialect, depth);
-        }
-    }
-
-    fn checked(&self, call: &mut Call, script: Script, dialect: Dialect, depth: u32) {
+    /// `outer`: see `Scope`. `cmd`: `cmd` reads the input.
+    fn script(
+        &self,
+        call: &mut Call,
+        input: &str,
+        dialect: Dialect,
+        depth: u32,
+        outer: Option<bool>,
+        cmd: bool,
+    ) {
         let Some(depth) = depth.checked_sub(1) else {
             call.unread = true;
             return;
         };
+        if cmd && input.contains('^') {
+            // `cmd` drops an unquoted `^`; quoting is gone here, so both readings count.
+            let dropped = input.replace('^', "");
+            self.script(call, &dropped, dialect, depth, outer, cmd);
+        }
+        let script = if cmd {
+            parse_cmd(input, DEPTH)
+        } else {
+            parse(input, dialect, DEPTH)
+        };
+        // `cmd` gives any other character a meaning of its own, or may do so.
+        let plain = |c: char| c.is_alphanumeric() || " \t\r\n&|-_./:+\\*?~".contains(c);
+        call.unread |= cmd
+            && !(input.chars().all(plain) && script.commands.iter().all(|c| self.starts_known(c)));
         call.unread |= script.incomplete;
-        let trailers = Trailers::of(self, &script);
+        let scope = Scope {
+            dialect,
+            depth,
+            outer,
+            alone: outer.is_none() && script.commands.len() == 1,
+            trailer: (script.commands.iter().chain(&script.bodies).flatten())
+                .any(|w| self.has_trailer(w)),
+            script,
+        };
+        let script = &scope.script;
         for (at, words) in script.commands.iter().enumerate() {
             let words = bare(words);
+            let mut given = false;
             let Some(first) = words.first() else {
                 continue;
             };
             // A wrapper's own options are not known, so every tail may be the command.
-            let tails = if self.wrappers.contains(&program(first)) {
-                words.len()
-            } else {
-                1
-            };
+            let wrapped = self.wrappers.contains(&program(first));
+            let tails = if wrapped { words.len() } else { 1 };
             for start in 0..tails {
                 // Nothing found later can change a denial.
                 if call.denied.is_some() {
                     return;
                 }
+                // `xargs` adds words from its input.
+                given |= start > 0 && program(&words[start - 1]) == "xargs";
                 let words = bare(&words[start..]);
                 self.command(call, words);
-                self.commit(call, words, &script, at, &trailers);
-                self.nested(call, words, &script.bodies, dialect, depth);
+                self.commit(call, words, &scope, at, given);
+                self.nested(call, words, &scope, at, given);
             }
         }
+    }
+
+    /// Whether a command in the text for `cmd` starts with a word that is known there.
+    fn starts_known(&self, words: &[String]) -> bool {
+        let Some(first) = words.first() else {
+            return true;
+        };
+        let name = program(first);
+        let listed = self.merge_commands.iter().chain(&self.publish_commands);
+        // `cmd` ends the name of a builtin at a slash, as in `start/b`.
+        let known = PROGRAMS.contains(&name.as_str())
+            || self.wrappers.contains(&name)
+            || listed.filter_map(|c| c.first()).any(|p| program(p) == name);
+        CMD_BUILTINS.contains(&first.to_ascii_lowercase().as_str())
+            || (known && !first.contains('/'))
     }
 
     /// The arguments after the subcommands of `pattern`, when `words` runs it.
@@ -639,134 +737,179 @@ impl RolePolicy {
 
     fn is_forbidden_script(&self, word: &str) -> bool {
         let name = program(word);
-        self.forbidden_scripts
-            .iter()
-            .any(|s| s.eq_ignore_ascii_case(&name))
+        (self.forbidden_scripts.iter()).any(|s| s.eq_ignore_ascii_case(&name))
     }
 
-    /// Whether a line of `text`, or of the value attached to its option, is a forbidden trailer.
+    /// Whether a line of `text` is a forbidden trailer.
     fn has_trailer(&self, text: &str) -> bool {
-        [text, attached_value(text)].iter().any(|text| {
-            text.lines().any(|line| {
-                let line = line.trim_start().to_ascii_lowercase();
-                self.forbidden_trailers.iter().any(|trailer| {
-                    line.strip_prefix(&trailer.to_ascii_lowercase())
-                        .is_some_and(|rest| rest.trim_start().starts_with([':', '=']))
-                })
+        text.lines().any(|line| {
+            let line = line.trim_start().to_ascii_lowercase();
+            self.forbidden_trailers.iter().any(|trailer| {
+                line.strip_prefix(&trailer.to_ascii_lowercase())
+                    .is_some_and(|rest| rest.trim_start().starts_with([':', '=']))
             })
         })
     }
 
-    fn commit(
-        &self,
-        call: &mut Call,
-        words: &[String],
-        script: &Script,
-        at: usize,
-        trailers: &Trailers,
-    ) {
+    /// The message of a commit has to be literal text in the command itself; any other is unread.
+    /// This judges the text of a command before it runs: it does not run or simulate a shell, and
+    /// what the file of `-F` holds is not known here.
+    /// `given`: `xargs` adds or replaces words of it.
+    fn commit(&self, call: &mut Call, words: &[String], scope: &Scope, at: usize, given: bool) {
         let Some(args) = self.arguments(words, &["git".to_owned(), "commit".to_owned()]) else {
             return;
         };
-        let mut rest = args.iter();
-        let mut from_stdin = false;
-        let mut from_file = false;
-        while let Some(arg) = rest.next() {
-            from_file |= reads_file(arg);
-            match arg.as_str() {
-                "--" => break,
-                "-m" | "--message" => {
-                    rest.next();
-                }
-                "-F" | "--file" => from_stdin |= rest.next().is_some_and(|f| f == "-"),
-                "-F-" | "--file=-" => from_stdin = true,
-                _ => {
-                    // git accepts a long option cut short.
-                    let name = arg.split('=').next().unwrap_or(arg);
-                    let is = |flag: &String| {
-                        name == flag
-                            || (name.len() > 3 && name.starts_with("--") && flag.starts_with(name))
-                    };
-                    if self.forbidden_commit_flags.iter().any(is) {
-                        self.found(call, Rule::CommitFlag);
-                    }
-                }
+        let script = &scope.script;
+        // As it is written: an assignment, a wrapper or another option may make git write the file.
+        let written = &script.commands[at];
+        let before = &written[..written.len() - args.len()];
+        let folder = before.len() == 4 && program(&before[0]) == "git" && before[1] == "-C";
+        let file = scope.alone && !script.writes && (before.len() == 2 || folder);
+        let mut unread = given || scope.outer == Some(true) || script.literal[at].contains(&false);
+        let text = args.iter().chain(&script.bodies[at]);
+        let mut text: Vec<&str> = text.map(String::as_str).collect();
+        // Read as git does, so that the value of one option is never taken for another.
+        let mut rest = args.iter().map(String::as_str);
+        let (mut messages, mut files) = (0, Vec::new());
+        while let Some(arg) = rest.next().filter(|arg| *arg != "--") {
+            let (names, option, mut value) = read_option(arg, COMMIT);
+            if (names.iter()).any(|name| self.forbidden_commit_flags.contains(name)) {
+                self.found(call, Rule::CommitFlag);
             }
+            unread |= match option {
+                None => true,
+                Some(Takes::Text | Takes::Message | Takes::File) => {
+                    value = value.or_else(|| rest.next());
+                    value.is_none()
+                }
+                _ => arg.is_empty(),
+            };
+            match option {
+                Some(Takes::Message) => messages += 1,
+                Some(Takes::File) => files.extend(value),
+                _ => {}
+            }
+            text.extend(value);
         }
-        // A message built by a pipe or a substitution is in another command or in a body. One
-        // that expands a value or reads a file may hold what any command substituted.
-        let fed = script.fed[at].clone();
-        let open = from_file
-            || script.expands[at]
-            || script.expands[fed.clone()].contains(&true)
-            || script.bodies.iter().any(|body| body.contains('$'));
-        let built = (from_stdin && trailers.written.contains(&true))
-            || (open && trailers.substituted)
-            || trailers.written[fed].contains(&true);
-        if built
-            || args
-                .iter()
-                .chain(&script.bodies)
-                .any(|t| self.has_trailer(t))
-        {
+        // Only `-m` may be repeated; which of two other sources git keeps is not worked out.
+        unread |= match files[..] {
+            // Without a source git opens an editor.
+            [] => messages == 0,
+            [from] if messages == 0 => match source(from) {
+                Some("-") => script.input[at] != Some(true),
+                // An empty word may stand for a text that is only in `bodies`.
+                ordinary => !file || ordinary.is_none_or(str::is_empty),
+            },
+            _ => true,
+        };
+        call.unread |= unread;
+        // The commit may take the text of any command when it is not read.
+        if (unread && scope.trailer) || text.iter().any(|t| self.has_trailer(t)) {
             self.found(call, Rule::CoauthorTrailer);
         }
     }
 
-    /// Commands handed to another shell, to `eval` or run from a script file.
-    fn nested(
-        &self,
-        call: &mut Call,
-        words: &[String],
-        bodies: &[String],
-        dialect: Dialect,
-        depth: u32,
-    ) {
+    /// Commands handed to a shell, `eval` or `env`, or in a script file. They are read only when each
+    /// word up to the operand is literal, `xargs` completes none and every option is on its list.
+    fn nested(&self, call: &mut Call, words: &[String], scope: &Scope, at: usize, given: bool) {
         let Some((first, args)) = words.split_first() else {
             return;
         };
+        let (script, dialect, depth) = (&scope.script, scope.dialect, scope.depth);
         let name = program(first);
+        let literal = &script.literal[at];
+        let expands = scope.outer == Some(true) || literal.contains(&false);
+        let literal = &literal[literal.len() - words.len()..];
+        // The one check of the words up to `end`; every way out of here asks it.
+        let computed = |end: usize| literal[..=end].contains(&false);
         let unread = &mut call.unread;
+        let mut others = Vec::new();
         let (inner, operand) = match name.as_str() {
-            "bash" | "sh" | "zsh" | "dash" => (Dialect::Posix, posix_operand(args, unread)),
-            "pwsh" | "powershell" => (Dialect::Powershell, powershell_operand(args, unread)),
-            "cmd" => (Dialect::Powershell, cmd_operand(args)),
-            "eval" => {
-                let text = after_marker(args).join(" ");
-                return self.script(call, &text, dialect, depth);
+            "bash" | "sh" | "zsh" | "dash" | "ksh" => {
+                let operand = posix_operand(&name, args, &mut others, unread);
+                (Dialect::Posix, operand)
             }
-            "iex" | "invoke-expression" => {
-                return self.script(call, &args.join(" "), dialect, depth);
+            "pwsh" | "powershell" => {
+                let operand = powershell_operand(&name, args, dialect, unread);
+                (Dialect::Powershell, operand)
             }
-            "source" | "." => {
-                let script = after_marker(args).first();
-                if script.is_some_and(|s| self.is_forbidden_script(s)) {
-                    self.found(call, Rule::AgentIdentity);
+            "cmd" => {
+                let operand = cmd_operand(args, dialect, &mut others, unread);
+                // A shell that keeps `//c` as it is makes `cmd` run its standard input, which has to
+                // be the one that the whole script was started with.
+                *unread |= dialect == Dialect::Posix
+                    && matches!(operand, Operand::Text(_))
+                    && (!scope.alone || script.input[at].is_some());
+                (Dialect::Powershell, operand)
+            }
+            "eval" | "iex" | "invoke-expression" => {
+                let mut text = after_marker(args);
+                if dialect == Dialect::Powershell
+                    && let Some(option) = args.first().and_then(|arg| powershell_option(arg))
+                {
+                    *unread |= option.is_empty() || !"command".starts_with(&option);
+                    text = &args[1..];
                 }
-                return;
+                (dialect, Operand::Text(args.len() - text.len()..args.len()))
             }
-            // `env -S` splits one argument into a command line that is not read here.
-            "env" => {
-                *unread |= env_splits(args);
-                return;
-            }
-            _ => return,
+            "source" | "." => match after_marker(args) {
+                // Without a file `.` is mostly the folder given to another command.
+                [] => return *unread |= computed(args.len()),
+                rest => (dialect, Operand::File(args.len() - rest.len())),
+            },
+            "env" => (dialect, env_operand(args, unread)),
+            // Its options are not known, so only its name is looked at, and `xargs` may give it the
+            // program that it starts.
+            _ => return *unread |= self.wrappers.contains(&name) && (given || computed(0)),
         };
-        match operand {
-            Operand::Text(text) if name == "cmd" => self.cmd_script(call, &text, depth),
-            Operand::Text(text) => self.script(call, &text, inner, depth),
-            Operand::File(file) => {
-                if self.is_forbidden_script(file) {
-                    self.found(call, Rule::AgentIdentity);
+        let cmd = name == "cmd";
+        for operand in others.into_iter().chain([operand]) {
+            // What comes after the operand is given to the script and does not choose it.
+            let end = match &operand {
+                Operand::Text(range) => range.end,
+                Operand::File(at) => at + 1,
+                Operand::Input => args.len(),
+                Operand::Command(end) => *end,
+            };
+            call.unread |= given || computed(end);
+            match operand {
+                Operand::Command(_) => {}
+                Operand::Text(range) => {
+                    let text = args[range.clone()].join(" ");
+                    // One of several words for `cmd` is in quotes when it has a blank.
+                    let quoted = cmd && range.len() > 1;
+                    // A word of the text may be an option of another of these programs.
+                    let unsure = |a: &String| {
+                        a.is_empty()
+                            || (quoted && a.contains([' ', '\t']))
+                            || (inner != dialect && one_slash(dialect, a))
+                    };
+                    call.unread |= text.is_empty() || args[range].iter().any(unsure);
+                    call.unread |= cmd && text.replace("\r\n", "").contains('\r');
+                    // `cmd` ends the text at its first line feed; where that is may be unknown.
+                    let ends = cmd && !computed(end);
+                    let line = text.lines().next().filter(|_| ends).unwrap_or(&text);
+                    self.script(call, line, inner, depth, Some(expands), cmd);
                 }
-            }
-            // No script and no text: the shell reads its input.
-            Operand::Input => {
-                for body in bodies {
-                    if name == "cmd" {
-                        self.cmd_script(call, body, depth);
-                    } else {
-                        self.script(call, body, inner, depth);
+                Operand::File(at) if source(&args[at]) != Some("-") => {
+                    let file = &args[at];
+                    call.unread |= file.is_empty() || source(file).is_none();
+                    if self.is_forbidden_script(file) {
+                        self.found(call, Rule::AgentIdentity);
+                    }
+                }
+                // No script and no text, or a name of the standard input: the shell reads its input.
+                Operand::File(_) | Operand::Input => {
+                    let literal = script.input[at] == Some(true);
+                    // A shell that is the whole command, as in `bash --version`, is given no script.
+                    call.unread |= !literal && (!scope.alone || script.input[at].is_some());
+                    // A text without a command may come through a pipe, as in `'...' | bash`.
+                    let piped = (script.commands.iter().zip(&script.bodies))
+                        .filter(|(words, _)| words.is_empty() && script.input[at].is_none())
+                        .filter(|_| dialect == Dialect::Powershell);
+                    let bodies = piped.flat_map(|(_, bodies)| bodies);
+                    for body in script.bodies[at].iter().chain(bodies) {
+                        self.script(call, body, inner, depth, Some(expands || !literal), cmd);
                     }
                 }
             }
@@ -775,16 +918,7 @@ impl RolePolicy {
 
     fn is_product_code(&self, path: &str) -> bool {
         let path = path.replace('\\', "/").to_lowercase();
-        let mut parts: Vec<&str> = Vec::new();
-        for part in path.split('/') {
-            match part {
-                "" | "." => {}
-                ".." => {
-                    parts.pop();
-                }
-                _ => parts.push(part),
-            }
-        }
+        let mut parts = components(&path);
         // Windows ignores trailing dots and spaces and reads `name::$DATA` as `name`.
         for part in &mut parts {
             // A drive such as `c:` keeps its colon.

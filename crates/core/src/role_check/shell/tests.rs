@@ -20,14 +20,13 @@ fn input(case: &Value) -> &str {
 
 fn read(input: &str, dialect: Dialect) -> Value {
     let script = parse(input, dialect, DEPTH);
-    let fed: Vec<_> = script.fed.iter().map(|r| [r.start, r.end]).collect();
     json!({
         "input": input,
         "commands": script.commands,
         "bodies": script.bodies,
-        "fed": fed,
-        "expands": script.expands,
-        "loose": script.loose,
+        "literal": script.literal,
+        "input_literal": script.input,
+        "writes": script.writes,
         "incomplete": script.incomplete,
     })
 }

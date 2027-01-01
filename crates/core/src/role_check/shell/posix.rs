@@ -2,9 +2,11 @@
 
 use std::rc::Rc;
 
-use super::{Dialect, Lexer};
+use super::{Dialect, Lexer, is_literal};
 
 pub(super) struct Heredoc {
+    /// The command that reads it, once that ended.
+    pub(super) command: Option<usize>,
     delimiter: String,
     strip_tabs: bool,
     expands: bool,
@@ -19,8 +21,8 @@ pub(super) struct CaseArm {
     bars: usize,
 }
 
-/// Reserved words that may precede `case` in the same simple command, in every shell.
-const CASE_PREFIX: &[&str] = &[
+/// Reserved words that may precede a command or a `case` on its line, in every shell.
+pub(in crate::role_check) const PREFIX: &[&str] = &[
     "if", "then", "elif", "else", "do", "while", "until", "!", "{", "}", "fi", "done", "esac",
 ];
 
@@ -100,6 +102,37 @@ fn is_name(word: &str) -> bool {
         && word.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// Whether every POSIX shell keeps the word `text` as it is.
+fn is_literal_posix(text: &str) -> bool {
+    if is_quoted_cat(text) || PREFIX.contains(&text) {
+        return true;
+    }
+    // An escaped character is itself, and none of these can open or close a single quote.
+    let mut text = text.to_owned();
+    for escaped in ["\\\\", "\\\"", "\\$", "\\`"] {
+        text = text.replace(escaped, "");
+    }
+    // zsh replaces a word that starts with `=`.
+    !text.starts_with('=') && is_literal(&text, "-_./:=+,@%", true)
+}
+
+/// Whether a word is `"$(cat <<'EOF' ... EOF)"` and nothing else, so the body is its value. A body
+/// that starts with a dash could be an option, which is not looked for there.
+fn is_quoted_cat(word: &str) -> bool {
+    let body = (word.strip_prefix("\"$(cat <<")).and_then(|w| w.strip_suffix(")\""));
+    let Some((head, text)) = body.and_then(|b| b.split_once('\n')) else {
+        return false;
+    };
+    let head = head.strip_prefix('-').unwrap_or(head).trim();
+    let quoted = |q: &char| head.strip_prefix(*q)?.strip_suffix(*q);
+    let name = ['\'', '"'].iter().find_map(quoted);
+    let mut end = (text.lines()).skip_while(|l| Some(l.trim_start_matches('\t')) != name);
+    name.is_some_and(is_name)
+        && !text.trim_start().starts_with('-')
+        && end.next().is_some()
+        && end.all(|l| l.trim().is_empty())
+}
+
 /// Subscript of a `{name[subscript]}` descriptor.
 fn descriptor_subscript(word: &str) -> Option<&str> {
     let (name, subscript) = word
@@ -147,7 +180,20 @@ impl Lexer {
         }
     }
 
-    pub(super) fn add_posix_word(&mut self, word: String, quoted: bool) {
+    /// Whether the word that ends at the cursor is literal. The body of a quoted `cat` is given to
+    /// the command being read.
+    pub(super) fn ends_literal_posix(&mut self) -> bool {
+        let end = self.pos.min(self.src.len());
+        let source: String = self.src[self.start..end].iter().collect();
+        if is_quoted_cat(&source) {
+            // Its `cat` is the last command that was read.
+            let of_cat = self.out.bodies.last_mut().and_then(Vec::pop);
+            self.bodies.extend(of_cat);
+        }
+        is_literal_posix(&source)
+    }
+
+    pub(super) fn add_posix_word(&mut self, word: String, quoted: bool, literal: bool) {
         let mut opens = word == "in" && !quoted && self.opens_case();
         if opens && self.in_region() {
             self.region_differs();
@@ -161,7 +207,7 @@ impl Lexer {
         self.skipped(!ends_case || self.reserves());
         let opens_test = word == "[[" && !quoted && !self.in_region() && !self.in_pattern();
         let ends_test = word == "]]" && !quoted && self.in_test();
-        self.add_word(word, quoted);
+        self.add_word(word, quoted, literal);
         if opens_test {
             let cases = std::mem::take(&mut self.cases);
             self.region = Some(Region::new(self.level, Kind::Test, cases));
@@ -328,7 +374,7 @@ impl Lexer {
         if !self.plain[case] || self.words[case] != "case" {
             return false;
         }
-        let known = |i: &usize| self.plain[*i] && CASE_PREFIX.contains(&self.words[*i].as_str());
+        let known = |i: &usize| self.plain[*i] && PREFIX.contains(&self.words[*i].as_str());
         let first = (0..case).find(|i| !known(i)).unwrap_or(case);
         let doubt = self.plain[first] && CASE_DOUBT.contains(&self.words[first].as_str());
         if first < case && !doubt {
@@ -368,6 +414,9 @@ impl Lexer {
 
     pub(super) fn run_posix(&mut self) {
         while let Some(c) = self.peek(0) {
+            if self.word.is_none() {
+                self.start = self.pos;
+            }
             match c {
                 // bash keeps `\r` in the word and Git Bash drops it, so neither splits there.
                 '\r' => {
@@ -384,10 +433,7 @@ impl Lexer {
                     // bash reads the heredocs only after the region.
                     self.skipped(self.pending.is_empty() || !self.in_region());
                     self.pos += 1;
-                    let before = self.out.commands.len();
                     self.read_heredocs();
-                    self.fed_from = self.out.commands.len();
-                    self.out.loose.extend(before..self.fed_from);
                 }
                 '&' if self.peek(self.nth(1)) == Some('>') => {
                     self.end_word();
@@ -425,6 +471,7 @@ impl Lexer {
                             self.quoted = false;
                             self.words.clear();
                             self.plain.clear();
+                            self.literal.clear();
                             self.skip_word = false;
                         }
                     }
@@ -564,6 +611,9 @@ impl Lexer {
         let word = self.word.as_deref().unwrap_or_default();
         let array = !self.quoted && word.ends_with('=');
         let pattern = word.ends_with(['?', '*', '+', '@', '!']);
+        self.end_word();
+        // The group may be an argument or part of one.
+        self.literal.fill(false);
         self.end_command();
         self.level += 1;
         // The subject of a `case` goes on after the group.
@@ -583,6 +633,19 @@ impl Lexer {
         }
         let cases = std::mem::take(&mut self.cases);
         self.region = Some(Region::new(self.level, kind, cases));
+    }
+
+    fn until_quote(&mut self, quote: char) -> String {
+        let mut text = String::new();
+        while let Some(c) = self.peek(0) {
+            self.pos += 1;
+            if c == quote {
+                return text;
+            }
+            text.push(c);
+        }
+        self.skipped(false);
+        text
     }
 
     /// Body of a POSIX backquote substitution: a backslash is dropped only
@@ -888,8 +951,9 @@ impl Lexer {
             self.expanded();
             return;
         }
+        let mut stream = None;
         if !self.quoted && self.word.as_deref().is_some_and(is_fd_prefix) {
-            self.word = None;
+            stream = self.word.take();
         } else {
             // Quotes and expansions are gone from the word, so the name cannot be checked.
             let subscript = self.word.as_deref().and_then(descriptor_subscript);
@@ -897,6 +961,10 @@ impl Lexer {
         }
         self.end_word();
         self.unreserved = true;
+        let one = self.input.is_none() && stream.is_none();
+        if c == '<' || stream.as_deref() == Some("0") {
+            self.input = Some(false);
+        }
         if c == '<' && next == Some('<') {
             if self.peek(self.nth(2)) == Some('<') {
                 self.pos += self.nth(2) + 1;
@@ -906,10 +974,12 @@ impl Lexer {
                 self.pos += self.nth(1) + 1;
                 self.heredoc_operator();
             }
+            self.input = Some(one);
             return;
         }
         self.pos += 1;
         self.posix_target(c);
+        self.file_target(c, self.past(&[' ', '\t']), "/dev/null");
     }
 
     /// The rest of the operator that starts with `c`, before the cursor, and what its target is.
@@ -990,6 +1060,7 @@ impl Lexer {
             || (matches!(self.peek(0), Some('<' | '>')) && self.peek(self.nth(1)) == Some('('));
         self.skipped(!expansion && !paren);
         self.pending.push(Heredoc {
+            command: None,
             delimiter,
             strip_tabs,
             expands,
@@ -1032,11 +1103,17 @@ impl Lexer {
                     text.push('\n');
                 }
             }
-            self.skipped(ended);
+            let at = (doc.command).filter(|&at| at < self.out.commands.len());
+            self.skipped(ended && at.is_some());
             if doc.expands {
+                if let Some(at) = at.filter(|_| unjoined.contains(['$', '`', '\\'])) {
+                    self.out.input[at] = Some(false);
+                }
                 self.scan_heredoc(&body, &unjoined);
             }
-            self.out.bodies.push(body);
+            if let Some(at) = at {
+                self.out.bodies[at].push(body);
+            }
         }
     }
 
@@ -1077,11 +1154,10 @@ impl Lexer {
         self.scan_substitutions(unjoined);
         let dash = std::mem::replace(&mut self.out, before);
         let commands = self.out.commands.len();
-        let bodies = self.out.bodies.len();
         self.scan_substitutions(joined);
         self.out.incomplete |= dash.incomplete
             || self.out.commands[commands..] != dash.commands[..]
-            || self.out.bodies[bodies..] != dash.bodies[..];
+            || self.out.bodies[commands..] != dash.bodies[..];
     }
 
     /// Splits the substitutions of text that otherwise stays data.

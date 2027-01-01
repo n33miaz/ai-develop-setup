@@ -80,11 +80,11 @@ const POWERSHELL: &[(&str, &[&[&str]])] = &[
     ("<# git push #> git status", &[&["git", "status"]]),
     (
         "$b = @'\ngit push\n'@\ngit status",
-        &[&["$b", "=", ""], &["git", "status"]],
+        &[&["$b", "=", "git push"], &["git", "status"]],
     ),
     (
         "$b = @\"\n$(git push)\n\"@",
-        &[&["git", "push"], &["$b", "=", ""]],
+        &[&["git", "push"], &["$b", "=", "$(git push)"]],
     ),
     ("git log 2>$null", &[&["git", "log"]]),
 ];
@@ -122,16 +122,144 @@ fn heredoc_bodies_are_data() {
         quoted,
         Script {
             commands: words(&[&["cat"], &["git", "commit", "-F", "-"], &["git", "status"]]),
-            bodies: vec!["git push\n$(git push)\n".to_owned()],
-            fed: vec![0..0, 1..1, 2..2],
-            expands: vec![false; 3],
-            loose: Vec::new(),
+            bodies: vec![vec!["git push\n$(git push)\n".to_owned()], vec![], vec![]],
+            literal: vec![vec![true], vec![true; 4], vec![true; 2]],
+            input: vec![Some(true), None, None],
+            writes: false,
             incomplete: false,
         }
     );
     let tabs = parse("cat <<-EOF\n\tgit push\n\tEOF\necho", Dialect::Posix, 3);
     assert_eq!(tabs.commands, words(&[&["cat"], &["echo"]]));
-    assert_eq!(tabs.bodies, vec!["git push\n".to_owned()]);
+    assert_eq!(tabs.bodies, [vec!["git push\n".to_owned()], vec![]]);
+}
+
+#[test]
+fn a_value_belongs_to_the_command_that_holds_it() {
+    for (input, dialect, expected) in [
+        ("> \"$f\"; a", Dialect::Posix, &[false][..]),
+        ("a \"$f\"; b", Dialect::Posix, &[true, false]),
+        (
+            "case x in $p) a;; $q) b $r;; esac",
+            Dialect::Posix,
+            &[false, false, true, false],
+        ),
+        ("a '@user' \"@user\"", Dialect::Powershell, &[false]),
+        ("a @user; b", Dialect::Powershell, &[true, false]),
+    ] {
+        let script = parse(input, dialect, 3);
+        let values: Vec<bool> = (script.literal.iter().map(|w| w.contains(&false))).collect();
+        assert_eq!(values, expected, "{input}");
+    }
+}
+
+#[test]
+fn a_word_is_literal_only_when_each_piece_is_on_the_list() {
+    let posix = [
+        "fix",
+        "ação-1_a./:=+,@%",
+        "'a $x `y` \\'",
+        "'it'\\''s'",
+        "\"a 'b' * ? ~ {c,d} \\n\"",
+        "\"\\$x \\`y\\` \\\"z\\\" \\\\\"",
+        "--file='a b'\"c\"",
+        "''",
+        "{",
+        "!",
+        "\"$(cat <<'EOF'\n$x\nEOF\n)\"",
+        "\"$(cat <<-\"EOF\"\n\t$x\n\tEOF\n)\"",
+    ];
+    let posix_not = [
+        "$x",
+        "\"$x\"",
+        "'a'$x",
+        "'\\'$x",
+        "'\\'\"$x\"",
+        "\"\\\\$x\"",
+        "\"`a`\"",
+        "`a`",
+        "a?",
+        "a*",
+        "[ab]",
+        "~",
+        "=ls",
+        "a\\ b",
+        "$'a'",
+        "$\"a\"",
+        "<(a)",
+        "a@(b)",
+        "x$(cat <<'EOF'\na\nEOF\n)",
+        "$(cat <<'EOF'\na\nEOF\n)",
+        "\"$(cat <<EOF\na\nEOF\n)\"",
+        "\"$(cat <<'EOF'\na\nEOF\nb)\"",
+        "\"$(cat <<'EOF'\na\nEOF\n)\"b",
+    ];
+    let powershell = [
+        "fix",
+        "C:\\a-1_./:=+",
+        "=ok",
+        "'a $x `y`'",
+        "'it''s'",
+        "\"a 'c' b\"",
+        "'ab\\'",
+        "'a b\\c'",
+        "@'\n$x 'a'\n'@",
+        "@\"\na 'b'\n\"@",
+        "'a\tb\nc'",
+        "'a --%'",
+        "-ab",
+        "--a.b:c",
+        "-a'b.c:d'",
+        "'-a.b'",
+    ];
+    let powershell_not = [
+        "$x",
+        "=$x",
+        "\"$x\"",
+        "\"a`tb\"",
+        "a`tb",
+        "a,b",
+        "@a",
+        "%a%",
+        "a*",
+        "'a'.Length",
+        "(a)",
+        "{a}",
+        "@\"\n$x\n\"@",
+        "@\"\na`tb\n\"@",
+        "''",
+        "\"\"",
+        "'a\"b'",
+        "'a b\\'",
+        "'a\tb\\\\'",
+        "\"a \"\"b\"\" 'c' \\\"",
+        "@\"\na \"b\"\n\"@",
+        "@'\na\nb\\\n'@",
+        "'--%'",
+        "\"--%a\"",
+        "'a\0b'",
+        "'a\u{7f}b'",
+        "@'\na\u{b}b\n'@",
+        "-a.b",
+        "-a:b",
+    ];
+    for (rows, dialect, literal) in [
+        (&posix[..], Dialect::Posix, true),
+        (&posix_not[..], Dialect::Posix, false),
+        (&powershell[..], Dialect::Powershell, true),
+        (&powershell_not[..], Dialect::Powershell, false),
+    ] {
+        for word in rows {
+            let script = parse(&format!("run {word}"), dialect, 3);
+            let first = script
+                .commands
+                .iter()
+                .position(|c| c[0] == "run")
+                .expect(word);
+            let found = !script.literal[first].contains(&false);
+            assert_eq!(found, literal, "{dialect:?} {word}");
+        }
+    }
 }
 
 #[test]
@@ -161,6 +289,42 @@ fn has(input: &str, dialect: Dialect, depth: u32, cmd: &[&str]) -> bool {
     parse(input, dialect, depth)
         .commands
         .contains(&words(&[cmd])[0])
+}
+
+#[test]
+fn powershell_keeps_the_typographic_quote_that_was_written() {
+    let single = ['\'', '\u{2018}', '\u{2019}', '\u{201a}', '\u{201b}'];
+    let double = ['"', '\u{201c}', '\u{201d}', '\u{201e}'];
+    let check = |word: String, value: String| {
+        let script = parse(&format!("run {word}; next"), Dialect::Powershell, 3);
+        assert!(!script.incomplete, "{word}");
+        let expected = words(&[&["run", &value], &["next"]]);
+        assert_eq!(script.commands, expected, "{word}");
+        assert_eq!(script.literal[0][1], !value.contains('"'), "{word}");
+    };
+    for (quotes, others) in [(&single[..], &double[..]), (&double[..], &single[..])] {
+        for open in quotes {
+            for close in quotes {
+                check(format!("{open}a b{close}"), "a b".to_owned());
+                // Of two that stand for one, the second is kept.
+                check(format!("{open}a{open}{close}b{open}"), format!("a{close}b"));
+                check(format!("@{open}\na{open}b\n{close}@"), format!("a{open}b"));
+            }
+            for other in others {
+                check(format!("{open}a{other}b{open}"), format!("a{other}b"));
+            }
+        }
+    }
+    let body = "bash -c @'\necho l\u{2019}été\n'@";
+    let value = "echo l\u{2019}été";
+    assert_eq!(
+        commands(body, Dialect::Powershell),
+        words(&[&["bash", "-c", value]])
+    );
+    assert_eq!(
+        commands("echo \u{2018}a b\u{2019}", Dialect::Posix),
+        words(&[&["echo", "\u{2018}a", "b\u{2019}"]])
+    );
 }
 
 #[test]
@@ -264,14 +428,14 @@ fn process_substitution_can_be_a_redirection_target() {
 fn escaped_heredoc_delimiter_characters_stay_together() {
     let script = parse("cat <<E\\;OF\nbody\nE;OF\ngit push", Dialect::Posix, 3);
     assert_eq!(script.commands, words(&[&["cat"], &["git", "push"]]));
-    assert_eq!(script.bodies, vec!["body\n".to_owned()]);
+    assert_eq!(script.bodies, [vec!["body\n".to_owned()], vec![]]);
 }
 
 #[test]
 fn escaped_powershell_substitutions_stay_literal() {
     assert_eq!(
         commands("$b = @\"\n`$(git push)\n\"@", Dialect::Powershell),
-        words(&[&["$b", "=", ""]])
+        words(&[&["$b", "=", "`$(git push)"]])
     );
 }
 
@@ -611,6 +775,26 @@ fn powershell_carriage_returns_end_lines_everywhere() {
         commands("g`\rit push", Dialect::Powershell),
         words(&[&["g\rit", "push"]])
     );
+}
+
+#[test]
+fn a_carriage_return_alone_leaves_a_powershell_script_incomplete() {
+    for input in [
+        "a\rb",
+        "a\r",
+        "a\r\r\nb",
+        "# a\rb",
+        "a 'b\rc'",
+        "$x = @'\ra\r'@",
+        "$x = @'\ra\nb\n'@",
+        "$x = @\"\r\na\rb\r\n\"@",
+    ] {
+        assert!(parse(input, Dialect::Powershell, 3).incomplete, "{input:?}");
+        let paired = input.replace("\r\n", "\n").replace('\r', "\n");
+        for text in [paired.replace('\n', "\r\n"), paired] {
+            assert!(!parse(&text, Dialect::Powershell, 3).incomplete, "{text:?}");
+        }
+    }
 }
 
 #[test]
@@ -1105,7 +1289,7 @@ fn continued_heredoc_lines_are_joined_before_the_delimiter() {
     ] {
         let script = parse(input, Dialect::Posix, 3);
         assert_eq!(script.commands, words(&[&["cat"]]), "{input:?}");
-        assert_eq!(script.bodies, [body], "{input:?}");
+        assert_eq!(script.bodies, [[body]], "{input:?}");
         assert!(!script.incomplete, "{input:?}");
     }
 }
@@ -1352,6 +1536,8 @@ const UNSPLIT_POSIX: &[&str] = &[
 ];
 
 const UNSPLIT_POWERSHELL: &[&str] = &[
+    "git status --'%' '| git push #'",
+    "git status '--%' -x '| git push #'",
     ">&git push",
     "Write-Output a >&git push",
     "git status --% \"a | b\" | git push\n# \"",
@@ -1416,16 +1602,72 @@ fn unterminated_text_is_reported() {
 }
 
 #[test]
-fn here_strings_are_bodies() {
-    for (input, dialect) in [
-        ("bash <<< 'git push'", Dialect::Posix),
-        ("$x = @'\ngit push\n'@", Dialect::Powershell),
-        ("$x = @\"\ngit push\n\"@", Dialect::Powershell),
+fn a_here_string_is_a_body_in_posix_and_a_word_in_powershell() {
+    let posix = parse("bash <<< 'git push'", Dialect::Posix, 3);
+    assert!(!posix.incomplete);
+    assert_eq!(posix.bodies, [["git push"]]);
+    for input in [
+        "$x = @'\ngit push\n'@",
+        "$x = @\"\ngit push\n\"@",
+        "$x = @' \r\ngit push\r\n'@",
     ] {
-        let script = parse(input, dialect, 3);
+        let script = parse(input, Dialect::Powershell, 3);
         assert!(!script.incomplete, "{input:?}");
-        assert_eq!(script.bodies.len(), 1, "{input:?}");
-        assert_eq!(script.bodies[0].trim(), "git push", "{input:?}");
+        assert_eq!(script.commands, words(&[&["$x", "=", "git push"]]));
+        assert_eq!(script.bodies, [[""; 0]], "{input:?}");
+    }
+}
+
+#[test]
+fn a_body_is_kept_with_its_command() {
+    for (input, bodies) in [
+        (
+            "a <<'A' $(b <<< x); c <<'C' <<< y\n1\nA\n2\nC\nd",
+            &[&["x"][..], &["1\n"], &["y", "2\n"], &[]][..],
+        ),
+        (
+            "a <<'A'; b <<'B'; c <<'C'\n1\nA\n2\nB\n3\nC",
+            &[&["1\n"], &["2\n"], &["3\n"]],
+        ),
+        ("a <<'A' <<'B'; b\n1\nA\n2\nB", &[&["1\n", "2\n"], &[]]),
+        // The input of a group has no command of its own.
+        ("(a) <<< x; b", &[&[], &["x"], &[]]),
+        ("(a) <<'A'; b\n1\nA", &[&[], &["1\n"], &[]]),
+        // The text of a whole quoted `cat` goes to the command around it.
+        (
+            "a \"$(cat <<'A'\n1\nA\n)\"; b \"$(cat <<'A'\n2\nA\n) c\"",
+            &[&[], &["1\n"], &["2\n"], &[]],
+        ),
+    ] {
+        let script = parse(input, Dialect::Posix, 3);
+        assert!(!script.incomplete, "{input:?}");
+        assert_eq!(script.bodies, bodies, "{input:?}");
+        assert_eq!(script.commands.len(), bodies.len(), "{input:?}");
+        assert_eq!(script.input.len(), bodies.len(), "{input:?}");
+        assert_eq!(script.literal.len(), bodies.len(), "{input:?}");
+    }
+}
+
+#[test]
+fn a_command_given_an_input_is_never_alone_without_one() {
+    let alone = |input: &str| parse(input, Dialect::Posix, 3).input == [None];
+    for input in [
+        "a | b",
+        "a |& b",
+        "a \\|| b",
+        "(a) < x",
+        "a < x",
+        "a 0>&3",
+        "a > >(b)",
+        "x=$(a | b)",
+        "a || b",
+        "a && b",
+        "a; b &",
+    ] {
+        assert!(!alone(input), "{input:?}");
+    }
+    for input in ["a", "a > x 2>&1", "a >| x", "a '|' b", "a \\| b", "a &"] {
+        assert!(alone(input), "{input:?}");
     }
 }
 
@@ -1601,9 +1843,9 @@ fn powershell_strings_that_stand_alone_are_text_and_not_commands() {
         ("@'\ngit push\n'@", &["git push"]),
     ] {
         let script = parse(input, Dialect::Powershell, 3);
-        let named = script.commands.iter().any(|c| c[0] != "if");
+        let named = script.commands.iter().flatten().any(|w| w != "if");
         assert!(!named, "{input:?}: {:?}", script.commands);
-        assert_eq!(script.bodies, bodies, "{input:?}");
+        assert_eq!(script.bodies.concat(), bodies, "{input:?}");
         assert!(!script.incomplete, "{input:?}");
     }
     for input in [
@@ -1627,8 +1869,7 @@ fn powershell_strings_that_stand_alone_are_text_and_not_commands() {
         );
     }
     let fed = parse("\"$(git push)\" | b", Dialect::Powershell, 3);
-    assert_eq!(fed.commands, words(&[PUSH, &["b"]]));
-    assert_eq!((fed.loose, fed.fed), (vec![0], vec![0..0, 1..1]));
+    assert_eq!(fed.commands, words(&[PUSH, &[], &["b"]]));
 }
 
 #[test]
@@ -1651,7 +1892,10 @@ fn powershell_keeps_typographic_quotes_that_delimit_nothing() {
     }
     let here = "$x = @\u{2018}\nit\u{2019}s \u{201c}ok\u{201d}\n\u{2019}@";
     let script = parse(here, Dialect::Powershell, 3);
-    assert_eq!(script.bodies, ["it\u{2019}s \u{201c}ok\u{201d}"]);
+    assert_eq!(
+        script.commands,
+        words(&[&["$x", "=", "it\u{2019}s \u{201c}ok\u{201d}"]])
+    );
     assert!(!script.incomplete);
 }
 
@@ -1697,7 +1941,8 @@ fn powershell_here_string_bodies_leave_out_the_delimiter_lines() {
             for newline in ["\n", "\r\n"] {
                 let input = format!("$x = @{quote}{lines}{quote}@").replace('\n', newline);
                 let script = parse(&input, Dialect::Powershell, 3);
-                assert_eq!(script.bodies, [body.replace('\n', newline)], "{input:?}");
+                let body = body.replace('\n', newline);
+                assert_eq!(script.commands, words(&[&["$x", "=", &body]]), "{input:?}");
                 assert!(!script.incomplete, "{input:?}");
             }
         }

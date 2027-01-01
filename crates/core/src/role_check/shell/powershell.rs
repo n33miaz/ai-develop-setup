@@ -1,6 +1,6 @@
 //! PowerShell side of the lexer.
 
-use super::Lexer;
+use super::{Lexer, is_literal};
 
 /// PowerShell takes typographic quotes as delimiters too, and any of them closes any other.
 fn is_single_quote(c: char) -> bool {
@@ -13,6 +13,47 @@ fn is_double_quote(c: char) -> bool {
 
 fn is_quote(c: char) -> bool {
     is_single_quote(c) || is_double_quote(c)
+}
+
+/// The ASCII quote that `c` stands for; any other character is itself.
+fn as_quote(c: char) -> char {
+    match c {
+        _ if is_single_quote(c) => '\'',
+        _ if is_double_quote(c) => '"',
+        _ => c,
+    }
+}
+
+/// Whether PowerShell keeps the word written as `source` as it is.
+fn is_literal_powershell(source: &[char]) -> bool {
+    let text: String = source.iter().map(|&c| as_quote(c)).collect();
+    if let Some((open, body)) = text.split_once('\n')
+        && matches!(open.trim_end(), "@'" | "@\"")
+    {
+        return open.starts_with("@'") || !body.contains(['$', '`']);
+    }
+    is_literal(&text, "-_./:=+\\", false)
+}
+
+/// Whether every PowerShell gives a program the word `value`, written as `source`, as it is. This
+/// says what the word has to be: a `"`, an empty word, a blank before a last backslash and a word
+/// like `--%` are changed on the way, and a control character may end the word.
+fn arrives(source: &[char], value: &str) -> bool {
+    let passes = |c: char| c != '"' && (!c.is_control() || matches!(c, '\n' | '\r' | '\t'));
+    // Older .NET versions take U+180E for a blank.
+    let blank = |c: char| c.is_whitespace() || c == '\u{180e}';
+    // A bare `-a.b` arrives as two words, and `-a:` may lose the value that follows it.
+    let mut bare = source.iter().take_while(|&&c| !is_quote(c));
+    let splits =
+        matches!(source, ['-', next, ..] if *next != '-') && bare.any(|c| matches!(c, '.' | ':'));
+    let escapes = value.ends_with('\\') && value.contains(blank);
+    !(value.is_empty() || value.starts_with("--%") || escapes || splits)
+        && value.chars().all(passes)
+}
+
+/// Whether `src` has a `\r` that no `\n` follows. It may be a line end or text, so it is not read.
+pub(super) fn has_lone_return(src: &[char]) -> bool {
+    (src.iter().enumerate()).any(|(at, &c)| c == '\r' && src.get(at + 1) != Some(&'\n'))
 }
 
 /// PowerShell assignment operators; a command may follow one.
@@ -52,6 +93,36 @@ fn is_stream(word: &str) -> bool {
 }
 
 impl Lexer {
+    /// Whether the word that ends at the cursor, with the value `word`, is literal.
+    pub(super) fn ends_literal_powershell(&self, word: &str) -> bool {
+        let source = &self.src[self.start..self.pos.min(self.src.len())];
+        // What touches a closing quote is read as an expression.
+        let touches = (self.start.checked_sub(1))
+            .is_some_and(|at| is_quote(self.src[at]) || self.src[at] == '@');
+        // These are part of PowerShell, not a program, so their text arrives as it is.
+        let evaluates = |w: &String| {
+            w.eq_ignore_ascii_case("iex") || w.eq_ignore_ascii_case("invoke-expression")
+        };
+        !touches
+            && is_literal_powershell(source)
+            && (self.words.first().is_some_and(evaluates) || arrives(source, word))
+    }
+
+    pub(super) fn add_powershell_word(&mut self, word: String, quoted: bool, mut literal: bool) {
+        if !quoted
+            && !self.invoked
+            && ASSIGN.contains(&word.as_str())
+            && let [target] = &self.words[..]
+            && self.plain[0]
+            && target.strip_prefix('$').is_some_and(is_variable)
+        {
+            (self.literal[0], literal) = (true, true);
+        }
+        // Nothing can be assigned to a string, so this is not the text it looks like.
+        self.skipped(!self.text || quoted || !ASSIGN.contains(&word.as_str()));
+        self.add_word(word, quoted, literal);
+    }
+
     /// PowerShell surely starts a new token here, so `#`, `<#` and `@'` are special:
     /// between tokens, after a comma, or after a variable or number of an expression.
     fn token_start(&self) -> bool {
@@ -95,6 +166,10 @@ impl Lexer {
         self.text |= first && !(self.cmd || self.called || self.after_group || self.skip_word);
         read(self);
         if starts {
+            // Before a parameter, a quoted `--%` also makes the rest of the line raw.
+            if self.word.as_deref() == Some("--%") {
+                self.ambiguous_line(self.pos, true);
+            }
             self.end_word();
         }
     }
@@ -192,16 +267,14 @@ impl Lexer {
 
     pub(super) fn run_powershell(&mut self) {
         while let Some(c) = self.peek(0) {
+            if self.word.is_none() {
+                self.start = self.pos;
+            }
             match c {
                 c if self.stops_parsing(c) => self.raw_to_line_end(),
-                '\r' => {
+                '\r' | '\n' => {
                     self.end_command();
                     self.pos += 1;
-                }
-                '\n' => {
-                    self.end_command();
-                    self.pos += 1;
-                    self.fed_from = self.out.commands.len();
                 }
                 c if c.is_whitespace() => self.blank(),
                 ')' if self.stop_at_close && self.level == 0 => {
@@ -212,6 +285,9 @@ impl Lexer {
                 }
                 '(' => {
                     let called = self.called && self.words.is_empty() && self.word.is_none();
+                    self.end_word();
+                    // The group may be an argument or part of one.
+                    self.literal.fill(false);
                     self.end_command();
                     self.called = called;
                     self.level += 1;
@@ -225,6 +301,8 @@ impl Lexer {
                     self.pos += 1;
                 }
                 '{' => {
+                    self.end_word();
+                    self.literal.fill(false);
                     self.end_command();
                     self.blocks.push(self.level);
                     self.pos += 1;
@@ -266,7 +344,7 @@ impl Lexer {
                         self.pos += 1;
                     }
                 }
-                '<' | '>' if self.redirects() => self.redirection_powershell(),
+                '<' | '>' if self.redirects() => self.redirection_powershell(c),
                 '@' if self.here_string_opens() => {
                     if self.token_start() {
                         self.string_token(Self::here_string);
@@ -451,11 +529,14 @@ impl Lexer {
             .is_none_or(|w| !self.quoted && is_stream(w))
     }
 
-    fn redirection_powershell(&mut self) {
+    fn redirection_powershell(&mut self, c: char) {
         // Only the number of a stream can be here.
         self.word = None;
         self.end_word();
         self.invoked = true;
+        if c == '<' {
+            self.input = Some(false);
+        }
         self.called = true;
         self.pos += 1;
         // PowerShell only joins `&` to a stream number; any other one invokes what follows.
@@ -465,6 +546,9 @@ impl Lexer {
             self.pos += 1;
         }
         self.skip_word = true;
+        let rest = self.src[self.pos..].iter();
+        let blanks = rest.take_while(|c| matches!(c, ' ' | '\t')).count();
+        self.file_target(c, blanks, "$null");
     }
 
     /// Splits the substitutions of text that otherwise stays data.
@@ -493,18 +577,12 @@ impl Lexer {
             }
             quoted ^= is_double_quote(c);
             self.pos += 1;
-            if c.is_whitespace() {
-                if !raw.is_empty() {
-                    self.words.push(std::mem::take(&mut raw));
-                    self.plain.push(false);
-                }
-            } else {
-                raw.push(c);
-            }
+            raw.push(c);
         }
-        if !raw.is_empty() {
-            self.words.push(raw);
+        for word in raw.split_whitespace() {
+            self.words.push(word.to_owned());
             self.plain.push(false);
+            self.literal.push(false);
         }
         let code = |c: &char| is_quote(*c) || POWERSHELL_SYNTAX.contains(*c);
         self.out.incomplete |= !command && self.src[start..self.pos].iter().any(code);
@@ -560,7 +638,7 @@ impl Lexer {
         if expands {
             self.scan_substitutions(&body);
         }
-        self.out.bodies.push(body);
-        self.touch();
+        self.push_text(&body);
+        self.quoted = true;
     }
 }
