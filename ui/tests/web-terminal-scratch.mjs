@@ -166,6 +166,14 @@ async function lockBrowserProfile(lock) {
   }
 }
 
+// A port left by an earlier browser would be read before the next one writes its own.
+async function removeDevToolsPort(profile, devToolsPort, identity) {
+  checkDirectory(await entry(profile), identity)
+  const port = await entry(devToolsPort)
+  if (port?.isFile()) await unlink(devToolsPort)
+  else if (port) throw new Error(`Not a file: ${devToolsPort}. Move it aside and run again.`)
+}
+
 async function prepareBrowserProfile(profile, devToolsPort) {
   await mkdir(profile).catch((error) => {
     if (error.code !== 'EEXIST') throw error
@@ -176,10 +184,7 @@ async function prepareBrowserProfile(profile, devToolsPort) {
       `Browser test profile is not a real directory: ${profile}. Move it aside and run again.`,
     )
   }
-  // A port left by an earlier browser would be read before the new one writes its own.
-  const port = await entry(devToolsPort)
-  if (port?.isFile()) await unlink(devToolsPort)
-  else if (port) throw new Error(`Not a file: ${devToolsPort}. Move it aside and run again.`)
+  await removeDevToolsPort(profile, devToolsPort, identity)
   return identity
 }
 
@@ -202,8 +207,9 @@ async function withBrowserProfile(parent, run, report) {
     const profile = join(parent, profileName)
     const devToolsPort = join(profile, 'DevToolsActivePort')
     const identity = await prepareBrowserProfile(profile, devToolsPort)
+    const clearDevToolsPort = () => removeDevToolsPort(profile, devToolsPort, identity)
     try {
-      return await run({ profile, devToolsPort })
+      return await run({ profile, devToolsPort, clearDevToolsPort })
     } finally {
       await cleanBrowserProfile(profile, devToolsPort, identity, report)
     }

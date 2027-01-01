@@ -162,7 +162,8 @@ function launchAttempts(env) {
   return Number.isSafeInteger(attempts) && attempts > 0 ? attempts : defaultLaunchAttempts
 }
 
-async function launchBrowser(start, { scratch, socketDirectory, profile, devToolsPort }, env) {
+async function launchBrowser(start, paths, env) {
+  const { scratch, socketDirectory, profile, devToolsPort, clearDevToolsPort } = paths
   const attempts = launchAttempts(env)
   for (let attempt = 1; ; attempt++) {
     const browser = start(
@@ -194,9 +195,7 @@ async function launchBrowser(start, { scratch, socketDirectory, profile, devTool
       console.warn(`Browser launch ${attempt} of ${attempts} failed: ${error.message}`)
       // Two browsers cannot share the profile, and the next one must write its own port.
       await stop(browser.child)
-      await unlink(devToolsPort).catch((failure) => {
-        if (failure.code !== 'ENOENT') throw failure
-      })
+      await clearDevToolsPort()
     }
   }
 }
