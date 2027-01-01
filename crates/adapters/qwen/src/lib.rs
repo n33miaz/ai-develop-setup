@@ -1,6 +1,7 @@
 //! Adapter for the Qwen Code command-line tool: builds the terminal host's open parameters from the
 //! user's configuration, never from the request, and edits its status line settings text.
 
+mod arguments;
 pub mod config;
 pub mod launch;
 pub mod role_launch;

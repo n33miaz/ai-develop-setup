@@ -4,12 +4,13 @@ use ads_contracts::{
 pub use ads_core::tool_launch::{DiskProbe, LaunchError, Probe, process_env};
 
 use crate::QwenConfig;
+use crate::arguments::selects_headless;
 
 /// The open parameters for a Qwen Code session, or why there are none. Takes only the Qwen Code
 /// configuration; a request for another tool is still refused with
-/// [`LaunchError::UnknownHarness`]. Configured arguments that select the tool's headless mode are
-/// refused with [`LaunchError::Disabled`], since that mode is off. A configured role is applied
-/// exactly as by [`open_with_role`](crate::open_with_role).
+/// [`LaunchError::UnknownHarness`]. Configured arguments that select the tool's headless mode,
+/// a bare prompt included, are refused with [`LaunchError::Disabled`], since that mode is off. A
+/// configured role is applied exactly as by [`open_with_role`](crate::open_with_role).
 ///
 /// The two examples differ only in the configuration's tool, which a unit test checks: the
 /// first compiles, so the second fails only because the configuration is another tool's.
@@ -72,13 +73,6 @@ where
         return Err(LaunchError::Disabled);
     }
     Ok(params)
-}
-
-/// Whether `arg` is `-p`, `--prompt` or `--acp`, alone or with its value attached: the modes where
-/// no person operates the terminal. Any single-dash argument starting with `p` counts.
-fn selects_headless(arg: &str) -> bool {
-    let name = arg.split_once('=').map_or(arg, |(name, _)| name);
-    matches!(name, "--prompt" | "--acp" | "--experimental-acp") || name.starts_with("-p")
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use ads_contracts::{
 };
 use ads_core::role_check::policy::Role;
 
+use crate::arguments::has_bare_prompt;
 use crate::launch::unroled_params;
 use crate::{LaunchError, Probe, QwenConfig};
 
@@ -91,7 +92,9 @@ const NULL_DEVICE: &str = if cfg!(windows) {
 
 /// Options an audit session accepts from the configuration, and whether each takes a value. Any
 /// other is refused, so an option added by a later version cannot lift the restrictions.
-const AUDIT_OPTIONS: [(&str, bool); 19] = [
+const AUDIT_OPTIONS: [(&str, bool); 21] = [
+    ("--prompt-interactive", true),
+    ("-i", true),
     ("--model", true),
     ("-m", true),
     ("--fallback-model", true),
@@ -130,6 +133,9 @@ where
 {
     let mut params = unroled_params(config, request, parent_env, probe)?;
     let Some(session) = config.session() else {
+        if has_bare_prompt(params.args.iter().map(|arg| arg.as_str())) {
+            return Err(LaunchError::Disabled);
+        }
         return Ok(params);
     };
     if session.can_publish {
@@ -170,26 +176,33 @@ fn audit_args() -> [String; 8] {
 }
 
 /// Whether every argument is a known option or its value. A bare word elsewhere is a subcommand or
-/// a prompt, which ends the interactive session.
+/// a prompt, which ends the interactive session. The interactive prompt is free text, unless it
+/// starts with a slash, which the tool runs as a command.
 fn allowed<'a>(args: impl Iterator<Item = &'a str>) -> bool {
-    let mut value_expected = false;
+    let mut pending: Option<&str> = None;
     for arg in args {
         if !arg.starts_with('-') {
-            if !value_expected {
-                return false;
+            match pending.take() {
+                Some(option) if !is_command(option, arg) => continue,
+                _ => return false,
             }
-            value_expected = false;
-            continue;
         }
-        let (name, attached) = match arg.split_once('=') {
-            Some((name, _)) => (name, true),
-            None => (arg, false),
+        let (name, value) = match arg.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (arg, None),
         };
         let Some((_, takes_value)) = AUDIT_OPTIONS.iter().find(|(option, _)| *option == name)
         else {
             return false;
         };
-        value_expected = *takes_value && !attached;
+        if value.is_some_and(|value| is_command(name, value)) {
+            return false;
+        }
+        pending = (*takes_value && value.is_none()).then_some(name);
     }
     true
+}
+
+fn is_command(option: &str, value: &str) -> bool {
+    matches!(option, "-i" | "--prompt-interactive") && value.trim_start().starts_with('/')
 }
