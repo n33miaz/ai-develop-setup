@@ -140,6 +140,7 @@ class PathFilterTest(unittest.TestCase):
             "crates/adapters/claude/src/lib.rs": {"shell", "pty", "storage", "vault"},
             "crates/adapters/codex/src/lib.rs": {"shell", "pty", "storage", "vault"},
             "crates/adapters/antigravity/src/lib.rs": {"shell", "pty", "vault"},
+            "crates/adapters/qwen/src/lib.rs": {"vault"},
             "crates/adapters/memory-import/src/lib.rs": {"storage"},
             "ui/src/main.ts": {"shell", "ui"},
             "tools/smoke_desktop.py": {"shell"},
