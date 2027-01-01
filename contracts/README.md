@@ -253,6 +253,27 @@ O validador recalcula o hash e confere a ordem dos alvos em todo dourado válido
 
 O stream `effects/<action_id>` tem um evento só, em `seq` 1: `effects.recorded:1` quando o ensaio gerou registro, ou `effects.refused:1` com o código da recusa (por exemplo `E_FS_EFFECTS_TOO_LARGE`, ou `E_EFFECTS_UNRECORDABLE` quando o núcleo não conseguiu gravar o registro).
 
+## Texto assinado de um comando remoto
+
+Todo comando com `origin: "remote"` leva em `params._meta.remote.signature` a assinatura Ed25519 do aparelho ([ADR 0023](../docs/adr/0023-remote-session-encryption.md)) sobre os bytes UTF-8 deste texto:
+
+1. A linha `ads.remote-command/1`, terminada por `\n`. É a versão da serialização e impede que a assinatura valha para outro tipo de documento.
+2. O comando inteiro na mesma forma canônica do [`effects_hash`](#efeitos-concretos-e-effects_hash), sem `\n` no fim e sem o campo `params._meta.remote.signature`. Só esse campo sai: um `signature` em outro lugar é assinado como qualquer parâmetro.
+
+- Número é inteiro entre -(2^53 - 1) e 2^53 - 1. Fração, expoente ou inteiro maior não tem texto a assinar, e o comando é recusado.
+- Texto entra como está: sem normalização Unicode, e `nonce` e `expires_at` na grafia recebida.
+- Quem confere monta o texto a partir do mesmo valor que vai executar, não de outra leitura da mensagem.
+- O comando não nomeia a máquina de destino. Por isso o aparelho usa uma chave de assinatura por máquina com que se pareia: com a mesma chave em duas, o comando de uma serviria na outra.
+
+Exemplo, o primeiro dourado válido de `worker.claim:1`:
+
+```
+ads.remote-command/1
+{"id":"01ARZ3NDEKTSV4RRFFQ69G5FAD","jsonrpc":"2.0","method":"worker.claim","params":{"_meta":{"idempotency_key":"01ARZ3NDEKTSV4RRFFQ69G5FAE","origin":"remote","remote":{"counter":1,"device_id":"device-worker","expires_at":"2030-01-02T03:05:05Z","nonce":"AAAAAAAAAAAAAAAAAAAAAA=="}},"queue_id":"queue-01","tools":["tool-a"],"workspace_aliases":["docs"]}}
+```
+
+O SHA-256 do texto, só para conferir uma implementação, é `sha256:42a7d49a0e6a25f6a99897423ec34346a697883b567bcae87e4c8adb17270939`. Os vetores comuns às duas linguagens estão em `tools/rules.test.mjs` (`remoteCommandText`) e em [`remote_command.rs`](../crates/core/tests/remote_command.rs) do núcleo (`signing_text`). A conferência da assinatura, do contador, do `nonce` e da validade ainda não existe.
+
 ## Contrato pty-host/1
 
 Canal local do usuário entre o núcleo (cliente) e o host de PTY (servidor). O host segura as sessões e o anel de replay; o núcleo reinicia, reconecta e retoma pelo `seq` (ADR 0003).
