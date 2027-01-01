@@ -53,7 +53,7 @@ Estado da mitigação, em cada risco:
 | [Texto de ferramenta tratado como instrução](#texto-de-ferramenta-tratado-como-instrução) | núcleo e adaptadores | só regra escrita |
 | [Gravador de sessões com contexto injetado ou misturado](#gravador-de-sessões-com-contexto-injetado-ou-misturado) | núcleo | parcial: política e gravador testados; gravador desligado por padrão |
 | [Bloco de instruções na pasta da ferramenta](#bloco-de-instruções-na-pasta-da-ferramenta) | mantenedor e `ads-adapter-fs` | parcial: ensaio e aplicação implementados e testados; comando e confirmação pendentes |
-| [Compactação de saída nas configurações do agente](#compactação-de-saída-nas-configurações-do-agente) | mantenedor e `ads-adapter-fs` | parcial: ligar, desfazer e programa do hook implementados e testados; comando pendente |
+| [Compactação de saída nas configurações do agente](#compactação-de-saída-nas-configurações-do-agente) | mantenedor e `ads-adapter-fs` | parcial: `enable`, `record-sizes`, `undo` e hook implementados e testados; conferência em sessão real e medição pendentes |
 | [Instruções de agente sobrepostas ou ignoradas](#instruções-de-agente-sobrepostas-ou-ignoradas) | mantenedor | parcial |
 | [Segredo ou dado pessoal no repositório público](#segredo-ou-dado-pessoal-no-repositório-público) | mantenedor e CI | parcial |
 | [Dependência com licença incompatível](#dependência-com-licença-incompatível) | mantenedor e CI | implementada e testada |
@@ -487,7 +487,7 @@ Riscos da troca de conta por pasta de perfil ([ADR 0022](adr/0022-account-profil
 - **Teto.** Um arquivo por chamada, fora das pastas das ferramentas e das contas; desligada para todos os papéis por padrão.
 - **Mitigação existente.** [Ensaio, confirmação, cópia antes de gravar, recusa de entrada de outro e retorno byte a byte](../crates/adapters/fs/README.md#compactação-de-saída); a política do núcleo recusa pasta restrita e deixa `git diff` fora; o [programa do hook](../crates/adapters/claude/README.md#hook-de-compactação-de-saída) a consulta a cada comando e, na dúvida, deixa o comando como está. O comando reescrito mantém o original como subcomando, para as regras de negar e de perguntar do usuário continuarem valendo; o hash do compactador é conferido a cada uso.
 - **Plano B.** Desfazer pelo recibo ou restaurar a cópia `.antes-AAAA-MM-DD` à mão.
-- **O que falta.** Conferir numa sessão real que as regras de negar e de perguntar valem para o comando reescrito, como a ferramenta documenta, e se `env` chega ao compactador; medir sessões reais antes e depois com o [registro da medição](../crates/adapters/fs/README.md#medição-do-tamanho-das-saídas), que vem desligado.
+- **O que falta.** Conferir numa sessão real que as regras de negar e de perguntar valem para o comando reescrito, como a ferramenta documenta, e se `env` chega ao compactador; medir sessões reais antes e depois com o [registro da medição](../crates/adapters/fs/README.md#medição-do-tamanho-das-saídas) (o comando `record-sizes` o registra, desligado por padrão).
 
 ## Repositório e processo
 
