@@ -20,6 +20,8 @@ pull_requests = 1000
 [git]
 # The first that exists on origin, then locally, is the base branch; otherwise HEAD.
 base_branches = ["develop", "main", "master"]
+# Conclusions of a run, check or status that show the base commit green; any other one proves nothing.
+green_conclusions = ["success", "neutral", "skipped"]
 
 [scan]
 # Folders left out besides the ones graph-scan.toml skips: dependencies and build output.
@@ -56,9 +58,18 @@ files = [".github/workflows/*.yml", ".github/workflows/*.yaml", ".gitlab-ci.yml"
 workflow_files = [".github/workflows/*"]
 # Events that run a workflow on a pull request; a "push" without a branch or tag filter counts too.
 pull_request_events = ["pull_request", "pull_request_target"]
+# Where each CI file holds commands: only their text is searched, and a file without a rule has none.
+# "keys" are YAML keys, counted only below the "under" key when set; with "groovy" they are shell steps.
+command_fields = [
+  { file = ".github/workflows/*", keys = ["run"], under = "steps" },
+  { file = ".circleci/config.yml", keys = ["run", "command"], under = "steps" },
+  { file = ".gitlab-ci.yml", keys = ["script", "before_script", "after_script"] },
+  { file = "azure-pipelines.yml", keys = ["script", "bash", "pwsh", "powershell", "inlineScript"] },
+  { file = "Jenkinsfile", keys = ["sh", "bat", "pwsh", "powershell"], groovy = true },
+]
 # A command matching one of these installs a tool and runs no test.
 install_patterns = ['\b(npm|pnpm|yarn|bun|pip|pip3|poetry|uv|cargo|go|gem|brew|apt|apt-get|choco|winget|composer|dotnet tool)(\s+-\S+)*\s+(i|ci|install|binstall|add|require)\b']
-# A command of a line that is not a comment and matches one of these runs tests.
+# A command line that is not a comment and matches one of these runs tests.
 test_patterns = ['\b(cargo|go|dotnet|mvn|gradle|gradlew|make|tox)\b[^\n]*\b(test|nextest)\b', '\b(npm|pnpm|yarn|bun)\b[^\n]*\btest\b', '\b(pytest|vitest|jest|unittest|ctest|rspec|phpunit)\b']
 
 [instructions]
