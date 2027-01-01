@@ -66,7 +66,7 @@ A tabela opcional `[api_adapter]` do TOML do daemon aceita as chaves de [default
 Depois do aceite, `handoff::persist_handoff` guarda os dois textos da passagem e `handoff::read_opening` os devolve para abrir a sessão que ela criou: o prompt de abertura e o documento de estado que ele manda ler.
 
 - A primeira sessão da cadeia não tem abertura (`None`). Sessão fora da cadeia ou cadeia de outro usuário recebe `UnknownSession`.
-- Texto que falta, de outro tipo, com outro instante de criação ou um prompt que não cita o documento é erro. Quem chama não abre a sessão nesse caso.
+- Texto que falta, de outro tipo, com outro instante de criação ou um prompt cuja instrução de abertura não manda ler o documento é erro. Quem chama não abre a sessão nesse caso.
 
 Só a composição em Rust existe: o executável ainda não a chama. Falta um canal que entregue o status ao daemon, quem gere o documento de estado e quem abra a sessão seguinte.
 

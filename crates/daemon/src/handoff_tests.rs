@@ -123,8 +123,31 @@ fn document(id: &str) -> HandoffDocument {
     }
 }
 
+fn generated(id: &str) -> (HandoffDocument, OpeningPrompt) {
+    let text = || "text".to_owned();
+    generate(&HandoffInput {
+        lineage: CommonIdV1::new("lineage-1").unwrap(),
+        current_number: 1,
+        previous_document_id: None,
+        document_id: CommonIdV1::new(id).unwrap(),
+        created_at: CommonTimestampV1::new("2030-01-02T03:04:05Z").unwrap(),
+        goal: text(),
+        open_work: vec![],
+        next_step: NextStep {
+            action: text(),
+            place: text(),
+            check: text(),
+        },
+        decisions: vec![],
+        rules_in_force: vec![],
+        locations: vec![],
+        recovery: text(),
+    })
+    .unwrap()
+}
+
 fn prompt(id: &str) -> OpeningPrompt {
-    OpeningPrompt(format!("Read the product handoff document `{id}` first."))
+    generated(id).1
 }
 
 fn user() -> CommonIdV1 {
@@ -304,26 +327,7 @@ fn prompt_must_reference_the_exact_document() {
 
 #[test]
 fn generated_prompt_is_accepted() {
-    let text = || "text".to_owned();
-    let (document, prompt) = generate(&HandoffInput {
-        lineage: CommonIdV1::new("lineage-1").unwrap(),
-        current_number: 1,
-        previous_document_id: None,
-        document_id: CommonIdV1::new("state-1").unwrap(),
-        created_at: CommonTimestampV1::new("2030-01-02T03:04:05Z").unwrap(),
-        goal: text(),
-        open_work: vec![],
-        next_step: NextStep {
-            action: text(),
-            place: text(),
-            check: text(),
-        },
-        decisions: vec![],
-        rules_in_force: vec![],
-        locations: vec![],
-        recovery: text(),
-    })
-    .unwrap();
+    let (document, prompt) = generated("state-1");
     let fixture = Fixture::new();
     let mut chain = Vec::new();
 
@@ -490,5 +494,70 @@ fn an_opening_needs_the_exact_stored_pair_and_a_valid_chain() {
             read_opening(std::slice::from_ref(listed), &session, &user(), &storage),
             Err(OpeningError::InvalidArtifacts)
         ));
+    }
+}
+
+#[test]
+fn the_opening_instruction_must_name_the_recorded_document() {
+    let record = record();
+    // The session name cites the recorded document, the instruction tells to read another one.
+    let decoys = ["`state-1`".to_owned(), prompt("state-1").0];
+    for decoy in decoys {
+        let text = prompt("state-2")
+            .0
+            .replacen("session \"", &format!("session \"{decoy} "), 1);
+        let fixture = Fixture::new();
+        let mut storage = fixture.open();
+        let result = persist_handoff(
+            &mut Vec::new(),
+            record.clone(),
+            &document("state-1"),
+            &OpeningPrompt(text.clone()),
+            &mut storage,
+            |chain, record| {
+                chain.push(record);
+                Ok::<_, ()>(())
+            },
+        );
+        assert!(
+            matches!(result, Err(PersistHandoffError::InvalidArtifacts)),
+            "{decoy}"
+        );
+
+        store(&mut storage, &record, &text, record.created_at.as_str());
+        let session = &record.target_session_id;
+        assert!(
+            matches!(
+                read_opening(std::slice::from_ref(&record), session, &user(), &storage),
+                Err(OpeningError::InvalidArtifacts)
+            ),
+            "{decoy}"
+        );
+    }
+}
+
+#[test]
+fn an_opening_compares_creation_instants_not_their_spelling() {
+    let record = record();
+    for (at, same) in [
+        ("2030-01-02T03:04:05.000000Z", true),
+        ("2030-01-02T03:04:05.000001Z", false),
+    ] {
+        let fixture = Fixture::new();
+        let mut storage = fixture.open();
+        store(&mut storage, &record, &prompt("state-1").0, at);
+        let result = read_opening(
+            std::slice::from_ref(&record),
+            &record.target_session_id,
+            &user(),
+            &storage,
+        );
+        match result {
+            Ok(opening) => assert!(same && opening.is_some(), "{at}"),
+            Err(error) => assert!(
+                !same && matches!(error, OpeningError::InvalidArtifacts),
+                "{at}: {error}"
+            ),
+        }
     }
 }

@@ -9,10 +9,10 @@ use ads_contracts::{
     RecordSessionHandoffV2, RecordSessionHandoffV2Trigger as Trigger,
 };
 use ads_core::handoff::{Consent, Decision, HandoffPolicy};
-use ads_core::handoff_chain::{ChainError, session_position};
+use ads_core::handoff_chain::{ChainError, same_instant, session_position};
 use ads_core::handoff_check::FileAccess;
 use ads_core::handoff_document::HandoffDocument;
-use ads_core::handoff_document::OpeningPrompt;
+use ads_core::handoff_document::{OpeningPrompt, opening_instruction};
 use ads_core::handoff_proposal::{ProposalError, proposed};
 use ads_storage::{
     EventLog as PersistentEventLog, HandoffArtifact, HandoffArtifactKind, StorageError,
@@ -72,9 +72,9 @@ pub fn persist_handoff<E>(
     Ok(())
 }
 
-/// The generated prompt quotes the ID in backticks; without them `state-1` matches `state-10`.
+/// Citing the ID anywhere is not enough: the instruction itself must name the document.
 fn names_document(prompt: &str, document_id: &CommonIdV1) -> bool {
-    prompt.contains(&format!("`{}`", document_id.as_str()))
+    prompt.ends_with(&opening_instruction(document_id))
 }
 
 /// What a session created by a handoff starts from. It has no `Debug`, so its text stays out of
@@ -149,7 +149,7 @@ pub fn read_opening(
             .read_handoff_artifact(artifact_id, user_id)
             .map_err(OpeningError::Storage)?
             .ok_or(OpeningError::MissingArtifact)?;
-        if artifact.kind != kind || artifact.created_at != record.created_at {
+        if artifact.kind != kind || !same_instant(&artifact.created_at, &record.created_at) {
             return Err(OpeningError::InvalidArtifacts);
         }
         Ok(artifact.body)
