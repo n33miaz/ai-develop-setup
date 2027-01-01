@@ -5,7 +5,7 @@
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy, SearchEngine};
 use ads_memory::search::{Cursor, Found, Index, Query, search};
 use ads_memory::store::{Filter, Record, Store};
-use ads_private_dir::{Identity, create_dir};
+use ads_private_dir::{ControlDir, Identity, create_dir};
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
 use std::{
     fs,
@@ -132,7 +132,9 @@ fn both_engines_on_a_large_store() {
     let path = folder.join("memory.db");
     let policy = MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap();
     let normalize = Box::new(move |folder: &str| policy.folder_name(folder));
-    let mut store = Store::open(&path, Box::new(Keys), normalize, Duration::from_secs(10)).unwrap();
+    let home = ControlDir::open_user_owned(&folder, false).unwrap();
+    let wait = Duration::from_secs(10);
+    let mut store = Store::open(&path, &home, Box::new(Keys), normalize, wait).unwrap();
     let mut numbers = Numbers(0x9e37_79b9_7f4a_7c15);
     let mut bytes = 0;
     timed("write", || {

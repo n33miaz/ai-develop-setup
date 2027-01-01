@@ -46,7 +46,9 @@ fn database() -> PathBuf {
 fn open(path: &Path) -> Store {
     let policy = MemoryLayersPolicy::from_toml(DEFAULT_POLICY).unwrap();
     let normalize = Box::new(move |folder: &str| policy.folder_name(folder));
-    Store::open(path, Box::new(Keys), normalize, Duration::from_secs(10)).unwrap()
+    let home = ControlDir::open_user_owned(path.parent().unwrap(), false).unwrap();
+    let wait = Duration::from_secs(10);
+    Store::open(path, &home, Box::new(Keys), normalize, wait).unwrap()
 }
 
 fn store(records: &[Record]) -> Store {

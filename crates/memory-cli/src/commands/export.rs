@@ -1,7 +1,6 @@
 //! Exports records.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 
 use ads_memory::export::{DEFAULT_PAGE_EVENTS, ExportError, export_outside};
 use serde_json::json;
@@ -14,9 +13,7 @@ const USAGE: &str = "export --to <new file> [--session <id>] [--folder <path>] [
 
 pub fn answer(setup: &Setup<'_>, args: &[OsString], _: i64) -> Result<Report, Report> {
     let args = Args::parse(USAGE, args)?;
-    let target = args.read("--to", |path| {
-        Some(PathBuf::from(path)).filter(|path| path.is_absolute())
-    })?;
+    let target = args.absolute_path("--to")?;
     let target = target.ok_or_else(|| args.bad("--to is missing"))?;
     let mut filter = args.filter()?;
     let memory = open(setup)?;

@@ -863,3 +863,23 @@ fn an_event_stored_during_a_command_is_not_said_to_be_left_out() {
         assert!(text.contains(note), "{name} {text}");
     }
 }
+
+/// Otherwise a restore could change the key while the events are read with the earlier one.
+#[test]
+fn the_key_is_locked_while_a_deletion_stores_the_waiting_events() {
+    let fixture = std::rc::Rc::new(fixture(""));
+    let other = Connection::open(fixture.database()).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    assert_eq!(fixture.hook(&prompt(FOLDER, "waits")), Outcome::Spooled);
+    other.execute_batch("ROLLBACK").unwrap();
+    let locked = std::rc::Rc::new(std::cell::Cell::new(None));
+    let look = {
+        let (fixture, locked) = (fixture.clone(), locked.clone());
+        move || locked.set(Some(lock::hold(&fixture.folder(), KEY_LOCK).is_err()))
+    };
+    // The event leaves the queue once it is in the store.
+    ads_private_dir::BEFORE_REMOVE.with(|next| *next.borrow_mut() = Some(Box::new(look)));
+    let (code, text) = call(&fixture, delete::answer, &["--session", "session-1"]);
+    assert_eq!(code, DONE, "{text}");
+    assert_eq!(locked.get(), Some(true));
+}

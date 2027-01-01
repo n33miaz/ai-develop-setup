@@ -10,9 +10,10 @@ const NO_HOME: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/no-home");
 /// Absolute on every system; never written.
 const TARGET: &str = concat!(env!("CARGO_TARGET_TMPDIR"), "/none.jsonl");
 
-const UNFINISHED: [&str; 3] = ["spool", "restore", "import"];
-const READY: [&str; 8] = [
+const UNFINISHED: [&str; 2] = ["spool", "import"];
+const READY: [&str; 9] = [
     "backup",
+    "restore",
     "search",
     "export",
     "delete",
@@ -140,6 +141,31 @@ fn refuses_to_show_a_code(input: Stdio, output: Stdio) {
 #[test]
 fn a_recovery_code_is_not_shown_outside_a_terminal() {
     refuses_to_show_a_code(Stdio::null(), Stdio::piped());
+}
+
+/// Without a terminal nothing is read, so a code cannot come from a file or another program.
+#[test]
+fn a_restore_reads_no_code_outside_a_terminal() {
+    let fixture = support::Fixture::empty();
+    let copy = fixture.root.join("copy.db");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ads-memory"))
+        .args(["restore", copy.to_str().unwrap(), "--code"])
+        .env("LOCALAPPDATA", &fixture.root)
+        .env("XDG_DATA_HOME", &fixture.root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    // The process may end before it reads its input.
+    let _ = child.stdin.take().unwrap().write_all(b"synthetic-code\n");
+    let output = child.wait_with_output().unwrap();
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(output.stdout.is_empty());
+    assert!(error.contains("only in a terminal"), "{error}");
+    assert!(!error.contains("synthetic-code"), "{error}");
+    assert_eq!(std::fs::read_dir(&fixture.home).unwrap().count(), 0);
 }
 
 /// The free end of a new terminal is a terminal too.

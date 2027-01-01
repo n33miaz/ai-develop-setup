@@ -11,6 +11,8 @@ use std::sync::Arc;
 use std::thread;
 
 use ads_core::memory_layers::MemoryLayersPolicy;
+use ads_core::vault::SecretName;
+use ads_memory::backup::{KeyEntry, restore};
 use ads_memory::lock::{self, KEY_LOCK};
 use ads_memory::store::{Filter, Record, Store};
 use ads_memory_cli::commands::backup::{answer, make};
@@ -93,17 +95,25 @@ fn names(fixture: &Fixture) -> Vec<String> {
     names
 }
 
-/// What a copy holds, read as a store with the key of the vault. Opening it leaves files beside it,
-/// so it is read from another folder.
+/// What a copy holds, read from the store that it is restored to with the key of the vault.
 fn read(fixture: &Fixture, copy: &Path) -> Vec<Record> {
     let key = fixture.vault.key.lock().unwrap().clone().unwrap();
     let key = Box::new(MemoryKey::new(key.try_into().unwrap()));
     let text = ads_core::memory_layers::DEFAULT_POLICY;
     let rule = folder_rule(MemoryLayersPolicy::from_toml(text).unwrap().into());
     let name = copy.file_name().unwrap().to_str().unwrap();
-    fixture.write(name, &fs::read(copy).unwrap());
+    let folder = ControlDir::open_user_owned(&fixture.root.join("read"), true).unwrap();
+    let target = folder.path().join(name);
+    let entry = KeyEntry {
+        vault: &fixture.vault,
+        name: SecretName::MemoryKey,
+        key_id: "memory-key",
+        admits: &|_| false,
+    };
+    restore(&fixture.folder(), copy, &target, &entry, None).unwrap();
     let store = Store::open_existing(
-        &fixture.home.join(name),
+        &target,
+        &fixture.folder(),
         key,
         rule,
         std::time::Duration::from_secs(5),
@@ -411,19 +421,18 @@ fn a_second_backup_is_refused_as_busy() {
     assert!(names(&fixture).is_empty());
 }
 
-#[cfg(unix)]
 #[test]
-fn a_refused_backup_still_names_the_file_an_earlier_one_left() {
+fn the_copies_do_not_go_to_the_folders_of_the_program() {
     let fixture = fixture("");
-    json_of(&fixture, NOW);
-    let part = copies(&fixture).join(format!("{FIRST}.12-345.tmp"));
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
-    fs::File::create(part).unwrap().set_modified(old).unwrap();
-    let failure = std::io::ErrorKind::PermissionDenied.into();
-    ads_private_dir::ASIDE_FAILURE.with(|next| *next.borrow_mut() = Some(failure));
-    let text = refused(&fixture, REFUSED);
-    assert!(text.contains("already exists"), "{text}");
-    let names = names(&fixture);
-    let left = names.iter().find(|name| name.starts_with(".ads-remove-"));
-    assert!(text.contains(left.unwrap()), "{text}");
+    let queue = fixture.home.join("memory-spool");
+    for folder in [&queue, &fixture.home] {
+        let policy = format!(
+            "[backup]\n{}\nrecovery_code = \"off\"\n",
+            backup_folder(folder)
+        );
+        fixture.write(ads_memory_cli::hook::POLICY_FILE, policy.as_bytes());
+        let text = refused(&fixture, REFUSED);
+        assert!(text.contains("private folder of the memory"), "{text}");
+        assert!(!queue.exists() && holding(&fixture.home, "memory-backup-").is_empty());
+    }
 }

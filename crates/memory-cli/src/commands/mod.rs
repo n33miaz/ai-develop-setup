@@ -12,24 +12,28 @@ pub mod search;
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fmt::Display;
 use std::fs::File;
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, ErrorKind, Read, Write};
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
-use ads_memory::lock::{self, KEY_LOCK};
+use ads_core::memory_layers::{BackupError, CaptureEvent, MemoryLayersPolicy};
+use ads_memory::backup::CopyError;
+use ads_memory::recovery::{Code, RecoveryError};
 use ads_memory::store::{Filter, MemoryError, Store};
 use ads_private_dir::ControlDir;
 use serde::Deserialize;
 use serde::de::value::{Error, StrDeserializer};
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use zeroize::Zeroizing;
 
 use crate::hook::{
-    FOLDER_REFUSED, MemoryKey, NoKey, Recorder, Setup, folder_rule, policy, recorder, store_path,
-    user_home,
+    FOLDER_REFUSED, LockedKey, MemoryKey, NoKey, Recorder, Setup, folder_rule, policy, recorder,
+    store_path, user_home,
 };
 use crate::spool;
 
@@ -62,6 +66,8 @@ impl From<MemoryError> for Report {
             MemoryError::CodeRefused
             | MemoryError::NotPrivate
             | MemoryError::NetworkPath
+            | MemoryError::Reserved
+            | MemoryError::ManagedName
             | MemoryError::NoHardLink => REFUSED,
             _ => FAILED,
         };
@@ -94,16 +100,20 @@ struct Args {
     words: Vec<String>,
     values: BTreeMap<String, String>,
     json: bool,
+    /// `--code`: the recovery code is asked for.
+    code: bool,
 }
 
 impl Args {
-    /// Accepts what `usage` names: options with a value, `--json` and, with `<word>`, words.
+    /// Accepts what `usage` names: options with a value, `--json`, `--code` and
+    /// words: any number for `<word>...`, one for `<copy>`.
     fn parse(usage: &'static str, args: &[OsString]) -> Result<Self, Report> {
         let mut parsed = Self {
             usage,
             words: Vec::new(),
             values: BTreeMap::new(),
             json: false,
+            code: false,
         };
         let mut args = args.iter().map(|arg| arg.to_str().unwrap_or("--"));
         let named = |arg| {
@@ -112,9 +122,11 @@ impl Args {
                 .any(|name| name == arg)
         };
         while let Some(arg) = args.next() {
+            let takes_word = named("<word>...") || named("<copy>") && parsed.words.is_empty();
             match arg {
                 "--json" => parsed.json = true,
-                _ if !arg.starts_with("--") && named("<word>...") => parsed.words.push(arg.into()),
+                "--code" if named(arg) => parsed.code = true,
+                _ if !arg.starts_with("--") && takes_word => parsed.words.push(arg.into()),
                 _ if !arg.starts_with("--") || !named(arg) => {
                     return Err(parsed.bad("unknown argument"));
                 }
@@ -144,6 +156,12 @@ impl Args {
         let invalid = || self.bad(&format!("invalid {name}"));
         let value = self.values.get(name);
         value.map(|text| read(text).ok_or_else(invalid)).transpose()
+    }
+
+    fn absolute_path(&self, name: &str) -> Result<Option<PathBuf>, Report> {
+        self.read(name, |path| {
+            Some(PathBuf::from(path)).filter(|path| path.is_absolute())
+        })
     }
 
     /// The filter of the options, but the folder: only the store knows its project.
@@ -211,7 +229,7 @@ fn parse_time(text: &str) -> Option<i64> {
 /// The open store with what else a command needs.
 struct Memory {
     home: ControlDir,
-    key: MemoryKey,
+    key: LockedKey,
     policy: Arc<MemoryLayersPolicy>,
     store: Store,
     /// Counted before the store was read.
@@ -241,6 +259,112 @@ fn copies(memory: &Memory) -> (Option<usize>, String) {
 const CODE_ADVICE: &str = "the recorder waits for a recovery code, which \
     `ads-memory recovery-code` makes";
 
+/// What to do when events wait that a key for the empty vault would not open.
+const QUEUE_ADVICE: &str = "the recorder would remove them, so the key was not put into the vault \
+    and nothing was made: restore a copy of the store they belong to or, to give them up, move \
+    what is in the folder memory-spool of the data folder away, and repeat the command";
+
+/// More than a code with any usual spacing. A longer line is a wrong text.
+const MAX_TYPED_BYTES: usize = 256;
+
+/// Asks once for a recovery code. `None` when nothing was typed; a line over the limit is
+/// `Mistyped`, as any other text that is no code.
+fn ask_code(
+    question: &str,
+    input: &mut dyn Read,
+    output: &mut dyn Write,
+) -> io::Result<Option<Result<Code, RecoveryError>>> {
+    output.write_all(question.as_bytes())?;
+    output.flush()?;
+    let typed = typed_line(input)?;
+    if typed
+        .as_ref()
+        .is_some_and(|line| line.trim_ascii().is_empty())
+    {
+        return Ok(None);
+    }
+    let text = typed.as_ref().and_then(|line| str::from_utf8(line).ok());
+    Ok(Some(
+        text.ok_or(RecoveryError::Mistyped).and_then(Code::parse),
+    ))
+}
+
+/// The standard input without the buffer of `io::stdin`, which would keep what was typed.
+fn unbuffered_input() -> io::Result<File> {
+    #[cfg(unix)]
+    let owned = std::os::fd::AsFd::as_fd(&io::stdin()).try_clone_to_owned();
+    #[cfg(windows)]
+    let owned = std::os::windows::io::AsHandle::as_handle(&io::stdin()).try_clone_to_owned();
+    owned.map(File::from)
+}
+
+/// One line without its ending, or what comes before the end of the input; `None` when it is over
+/// the limit, so that what is left of it is taken neither for a code nor for no text. Read byte by
+/// byte into a buffer of full size, so that no copy is left behind.
+fn typed_line(input: &mut dyn Read) -> io::Result<Option<Zeroizing<Vec<u8>>>> {
+    let mut line = Zeroizing::new(Vec::with_capacity(MAX_TYPED_BYTES + 1));
+    let mut byte = Zeroizing::new([0]);
+    let mut whole = true;
+    loop {
+        match input.read(&mut *byte) {
+            Ok(0) => break,
+            Ok(_) if byte[0] == b'\n' => {
+                line.pop_if(|last| *last == b'\r');
+                break;
+            }
+            Ok(_) if line.len() <= MAX_TYPED_BYTES => line.push(byte[0]),
+            Ok(_) => whole = false,
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    whole &= line.len() <= MAX_TYPED_BYTES;
+    Ok(whole.then_some(line))
+}
+
+/// The answer to an error of a backup or a restore, whose new file is in `folder`. `own` gives the
+/// texts that only fit one of the two commands.
+fn copy_failure(
+    error: CopyError,
+    folder: &str,
+    own: &dyn Fn(&CopyError) -> Option<Report>,
+) -> Report {
+    if let Some(report) = own(&error) {
+        return report;
+    }
+    match error {
+        CopyError::Memory(error) => error.into(),
+        CopyError::CodeRequired => failure(REFUSED, format!("{error}; {CODE_ADVICE}")),
+        // As without a profile folder in the environment.
+        CopyError::Location(BackupError::ProfileUnknown) => failure(FAILED, error),
+        CopyError::Location(_) | CopyError::Exists | CopyError::NoHardLink => {
+            failure(REFUSED, error)
+        }
+        CopyError::KeyNotAdmitted => failure(REFUSED, format!("{error}; {QUEUE_ADVICE}")),
+        CopyError::NotUndone(None) => failure(FAILED, error),
+        CopyError::NotUndone(Some(_)) | CopyError::BothLeft(..) => {
+            failure(FAILED, format!("{error} in {folder}: {REMOVE_IT}"))
+        }
+        // The code that was typed is not the one that is needed.
+        CopyError::Recovery(
+            RecoveryError::Mistyped
+            | RecoveryError::OtherStore
+            | RecoveryError::WrongCode
+            | RecoveryError::NoCode,
+        ) => failure(REFUSED, error),
+        CopyError::Damaged | CopyError::OtherKeyName | CopyError::Recovery(_) => {
+            failure(FAILED, error)
+        }
+    }
+}
+
+const REMOVE_IT: &str = "nothing removes it later, so remove it yourself";
+
+/// A line on a file that a failed removal left in `folder` under a new name.
+fn left_note(name: impl Display, folder: &str) -> String {
+    format!("\nThe file {name} was left in {folder}: {REMOVE_IT}.")
+}
+
 /// When a command makes a store that is missing or empty.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Create {
@@ -257,11 +381,6 @@ fn open(setup: &Setup<'_>) -> Result<Memory, Report> {
     open_with(setup, Create::ForWaiting)
 }
 
-/// Shares the lock of the memory key, to read the key from the vault.
-fn share_key(home: &ControlDir) -> Result<File, Report> {
-    Ok(lock::share(home, KEY_LOCK).map_err(NoKey::of_lock)?)
-}
-
 impl From<NoKey> for Report {
     fn from(reason: NoKey) -> Self {
         let text = match reason {
@@ -269,9 +388,19 @@ impl From<NoKey> for Report {
             NoKey::LockFailed => "the lock of the memory key cannot be opened",
             NoKey::Vault => "the vault of the system is not available",
             NoKey::Missing => "the vault has no memory key",
+            NoKey::Waiting => {
+                let reason = "events wait that a new memory key would not open";
+                return failure(FAILED, format!("{reason}; {QUEUE_ADVICE}"));
+            }
         };
         failure(FAILED, text)
     }
+}
+
+/// The place of the store. One that the policy may not name is an error of the policy.
+fn store_place(policy: &MemoryLayersPolicy, home: &ControlDir) -> Result<PathBuf, Report> {
+    let refused = |error| failure(FAILED, format!("store.path is not accepted: {error}"));
+    store_path(policy, home).map_err(refused)
 }
 
 /// The only place where a command opens the store, with the folder rule of the hook. A missing or
@@ -286,7 +415,7 @@ fn open_with(setup: &Setup<'_>, create: Create) -> Result<Memory, Report> {
     })?;
     let policy = policy(&home, toml::Table::new()).map_err(|text| failure(FAILED, text))?;
     let policy = Arc::new(policy);
-    let path = store_path(&policy, &home);
+    let path = store_place(&policy, &home)?;
     let exists = path.try_exists().ok();
     let exists = exists.ok_or_else(fail("the store cannot be reached"))?;
     let waiting = spool::pending(&home);
@@ -306,10 +435,7 @@ fn open_with(setup: &Setup<'_>, create: Create) -> Result<Memory, Report> {
         let Report { code, text } = nothing();
         return Err(failure(code, text + &code_note + &waiting_note(waiting)));
     }
-    let lock = share_key(&home)?;
-    let key = MemoryKey::entry(setup.vault)?;
-    drop(lock);
-    let key = match key {
+    let key = match MemoryKey::read(setup.vault, &home)? {
         Some(key) => key,
         None if create == Create::WhenOn && creates => MemoryKey::load(setup.vault, &home, &path)?,
         None => return Err(NoKey::Missing.into()),
@@ -322,6 +448,7 @@ fn open_with(setup: &Setup<'_>, create: Create) -> Result<Memory, Report> {
     };
     let store = open(
         &path,
+        &home,
         Box::new(key.clone()),
         folder_rule(policy.clone()),
         wait,

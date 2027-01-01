@@ -171,12 +171,23 @@ pub(crate) fn blocked(home: &ControlDir) -> Option<PathBuf> {
     blocked.then_some(path)
 }
 
-/// Whether an event may wait here; also when the folder cannot be read.
-pub(crate) fn may_have_events(home: &ControlDir) -> bool {
-    match fs::read_dir(home.path().join(FOLDER)) {
-        Err(error) => error.kind() != io::ErrorKind::NotFound,
-        Ok(mut entries) => entries.next().is_some(),
-    }
+/// Whether an empty vault may receive `key`: only when it opens everything that waits, because the
+/// drain removes what does not open. What cannot be read, or is no event, is not known to open. The
+/// caller holds `KEY_LOCK` alone, so no hook has a key to add or drain events with.
+pub(crate) fn admits(home: &ControlDir, key: &MemoryKey) -> bool {
+    let folder = match find_folder(home) {
+        Found::Gone => return true,
+        Found::Open(folder) => folder,
+        Found::Held | Found::Blocked => return false,
+    };
+    let opens = |entry: io::Result<fs::DirEntry>| {
+        let name = entry.ok()?.file_name().into_string().ok()?;
+        let Found::Open(file) = find_file(&folder, &name) else {
+            return None;
+        };
+        open(key, &name, &read_sealed(&file)?)
+    };
+    fs::read_dir(folder.path()).is_ok_and(|mut entries| entries.all(|entry| opens(entry).is_some()))
 }
 
 /// Stores some of the waiting events that the policy still keeps, in one transaction, so that the
@@ -276,15 +287,20 @@ fn waiting(folder: &ControlDir) -> impl Iterator<Item = Waiting> {
             }
             return None;
         }
-        let mut sealed = Vec::new();
-        let limit = MAX_SEALED_BYTES as u64 + 1;
-        (&file).take(limit).read_to_end(&mut sealed).ok()?;
-        if sealed.len() > MAX_SEALED_BYTES {
-            // No event is this large, so what is left does not open.
-            sealed.clear();
-        }
+        let sealed = read_sealed(&file)?;
         Some(Waiting { name, sealed, file })
     })
+}
+
+fn read_sealed(file: &fs::File) -> Option<Vec<u8>> {
+    let mut sealed = Vec::new();
+    let limit = MAX_SEALED_BYTES as u64 + 1;
+    file.take(limit).read_to_end(&mut sealed).ok()?;
+    if sealed.len() > MAX_SEALED_BYTES {
+        // No event is this large, so what is left does not open.
+        sealed.clear();
+    }
+    Some(sealed)
 }
 
 /// The nonce followed by the ciphertext of every field, bound to the name of the file.

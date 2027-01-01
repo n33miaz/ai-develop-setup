@@ -3,17 +3,16 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use ads_core::memory_layers::BackupError;
 use ads_memory::backup::CopyError;
 use ads_memory::store::MemoryError;
 use ads_storage::StorageError;
 use serde_json::json;
 
-use super::{Args, CODE_ADVICE, Create, FAILED, REFUSED, Report, failure, open_with};
+use super::{Args, Create, FAILED, REFUSED, Report, copy_failure, failure, left_note, open_with};
 use crate::hook::Setup;
 
 const USAGE: &str = "backup [--json]";
-const REMOVE_IT: &str = "no later backup removes it, so remove it yourself";
+const FOLDER: &str = "the folder of backup.directory";
 
 pub fn answer(setup: &Setup<'_>, args: &[OsString], now_ms: i64) -> Result<Report, Report> {
     let profile = profile(|name| std::env::var_os(name));
@@ -42,7 +41,8 @@ pub fn make(
     })?;
     let memory = open_with(setup, Create::Never)?;
     // The store is a file of this system, not one in the volume of a container.
-    let made = memory.store.backup(&memory.policy, profile, None, now_ms);
+    let (store, home) = (&memory.store, &memory.home);
+    let made = store.backup_outside(&memory.policy, profile, None, now_ms, home);
     let made = made.map_err(report)?;
     let path = made.path.display().to_string();
     let mut text = format!(
@@ -51,13 +51,13 @@ pub fn make(
     );
     if !made.rotated {
         text += "\nThe rotation did not finish: the folder could not be listed, or an older copy \
-            or an unfinished one could not be removed. The new copy is good, and the next backup \
+            could not be removed. The new copy is good, and the next backup \
             tries again.";
     }
-    let left: Vec<_> = made.left.iter().map(ToString::to_string).collect();
-    for name in &left {
-        text += &format!("\nThe file {name} was left in that folder: {REMOVE_IT}.");
+    for name in &made.left {
+        text += &left_note(name, FOLDER);
     }
+    let left: Vec<_> = made.left.iter().map(ToString::to_string).collect();
     let fields = json!({
         "path": path,
         "events": made.events,
@@ -69,42 +69,27 @@ pub fn make(
 }
 
 fn report(error: CopyError) -> Report {
-    match error {
+    copy_failure(error, FOLDER, &|error| match error {
         CopyError::Memory(MemoryError::Storage(StorageError::Io | StorageError::CantOpen)) => {
             let advice = "check the disk, and that the folder above backup.directory exists";
-            failure(FAILED, format!("{error}; {advice}"))
+            Some(failure(FAILED, format!("{error}; {advice}")))
         }
-        CopyError::WithLeft(error, left) => {
-            let Report { code, mut text } = report(*error);
-            for name in left {
-                text += &format!(
-                    "\nThe file {name} was left in the folder of backup.directory: {REMOVE_IT}."
-                );
-            }
-            failure(code, text)
-        }
-        CopyError::Memory(error) => error.into(),
-        CopyError::CodeRequired => failure(REFUSED, format!("{error}; {CODE_ADVICE}")),
-        // As without a profile folder in the environment.
-        CopyError::Location(BackupError::ProfileUnknown) => failure(FAILED, error),
-        CopyError::Location(_) | CopyError::Exists | CopyError::NoHardLink => {
-            failure(REFUSED, error)
-        }
+        CopyError::Memory(MemoryError::Reserved) => Some(failure(
+            REFUSED,
+            format!("{error}; set backup.directory to another folder"),
+        )),
         // The text of the library also tells of a restore.
-        CopyError::NotUndone(None) => failure(
+        CopyError::NotUndone(None) => Some(failure(
             FAILED,
-            "the backup failed and left a new file in the folder of backup.directory",
-        ),
-        CopyError::NotUndone(Some(_)) | CopyError::BothLeft(..) => {
-            let place = "in the folder of backup.directory";
-            failure(FAILED, format!("{error} {place}: {REMOVE_IT}"))
-        }
-        CopyError::Damaged | CopyError::Recovery(_) => failure(FAILED, error),
-    }
+            format!("the backup failed and left a new file in {FOLDER}"),
+        )),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    use ads_core::memory_layers::BackupError;
     use ads_memory::recovery::RecoveryError;
 
     use super::*;
@@ -140,6 +125,11 @@ mod tests {
                 "only your account",
             ),
             (memory(MemoryError::WrongKey), FAILED, "does not open"),
+            (
+                memory(MemoryError::Reserved),
+                REFUSED,
+                "set backup.directory",
+            ),
             (
                 memory(MemoryError::InvalidField("time")),
                 BAD_ARGUMENT,

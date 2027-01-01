@@ -52,9 +52,14 @@ fn database() -> PathBuf {
     folder.join("memory.db")
 }
 
+fn home(store: &Path) -> ControlDir {
+    ControlDir::open_user_owned(store.parent().unwrap(), false).unwrap()
+}
+
 fn open(path: &Path) -> Store {
     Store::open(
         path,
+        &home(path),
         Box::new(Keys(7)),
         folder_names(),
         Duration::from_secs(10),
@@ -278,6 +283,7 @@ fn the_project_key_depends_on_the_memory_key() {
     let (one, two) = (database(), database());
     let other = Store::open(
         &two,
+        &home(&two),
         Box::new(Keys(8)),
         folder_names(),
         Duration::from_secs(5),
@@ -330,7 +336,14 @@ fn a_deletion_that_fails_in_the_middle_changes_nothing() {
 fn a_held_log_is_reported_and_can_be_truncated_later() {
     let path = database();
     let brief = Duration::from_millis(50);
-    let mut store = Store::open(&path, Box::new(Keys(7)), folder_names(), brief).unwrap();
+    let mut store = Store::open(
+        &path,
+        &home(&path),
+        Box::new(Keys(7)),
+        folder_names(),
+        brief,
+    )
+    .unwrap();
     store.write(&[record("e1", "s1", 1)]).unwrap();
     let raw = Connection::open(&path).unwrap();
     raw.execute_batch("BEGIN; SELECT count(*) FROM event;")

@@ -2,6 +2,8 @@
 #![allow(dead_code)]
 
 use ads_core::memory_layers::{CaptureEvent, DEFAULT_POLICY, MemoryLayersPolicy};
+use ads_core::vault::{Secret, SecretName, Vault, VaultError};
+use ads_memory::backup::{CopyError, KeyEntry, Restored, restore};
 use ads_memory::store::{MemoryError, Normalize, Record, Store};
 use ads_private_dir::ControlDir;
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
@@ -23,11 +25,14 @@ pub const PROFILE: &str = if cfg!(windows) {
     "/no-such-profile"
 };
 
-struct Keys;
+pub struct Keys;
 
 impl KeyProvider for Keys {
     fn current(&self) -> Result<(KeyId, SecretKey), CipherError> {
-        Ok((KeyId::new("memory-1")?, SecretKey::new(&[7; 32])))
+        Ok((
+            KeyId::new(&SecretName::MemoryKey.as_str())?,
+            SecretKey::new(&[7; 32]),
+        ))
     }
     fn by_id(&self, _: &KeyId) -> Result<SecretKey, CipherError> {
         Ok(SecretKey::new(&[7; 32]))
@@ -48,16 +53,64 @@ pub fn private_folder() -> PathBuf {
     folder
 }
 
+/// The private folder of the program, apart from the folder of the store.
+fn home() -> ControlDir {
+    ControlDir::open_user_owned(&private_folder(), false).unwrap()
+}
+
 fn absolute() -> Normalize {
     Box::new(|folder| folder.starts_with('/').then(|| folder.to_owned()))
 }
 
 pub fn try_open(path: &Path) -> Result<Store, MemoryError> {
-    Store::open(path, Box::new(Keys), absolute(), Duration::from_secs(10))
+    open_as(Store::open, path, Box::new(Keys))
+}
+
+/// `Store::open` or `Store::open_existing`.
+pub type Open = fn(
+    &Path,
+    &ControlDir,
+    Box<dyn KeyProvider + Send>,
+    Normalize,
+    Duration,
+) -> Result<Store, MemoryError>;
+
+pub fn open_as(
+    open: Open,
+    path: &Path,
+    keys: Box<dyn KeyProvider + Send>,
+) -> Result<Store, MemoryError> {
+    open(path, &home(), keys, absolute(), Duration::from_secs(10))
 }
 
 pub fn open(path: &Path) -> Store {
     try_open(path).unwrap()
+}
+
+/// The key of `Keys`, which nothing replaces.
+struct KeyVault;
+
+impl Vault for KeyVault {
+    fn store(&self, _: SecretName, _: &Secret) -> Result<(), VaultError> {
+        panic!("stored")
+    }
+    fn read(&self, _: SecretName) -> Result<Option<Secret>, VaultError> {
+        Secret::new(vec![7; 32]).map(Some)
+    }
+    fn remove(&self, _: SecretName) -> Result<(), VaultError> {
+        panic!("removed")
+    }
+}
+
+/// Restores a copy with the key of its store.
+pub fn restore_to(copy: &Path, target: &Path) -> Result<Restored, CopyError> {
+    let entry = KeyEntry {
+        vault: &KeyVault,
+        name: SecretName::MemoryKey,
+        key_id: "memory-key",
+        admits: &|_| false,
+    };
+    restore(&home(), copy, target, &entry, None)
 }
 
 pub fn record(id: &str, time_ms: i64, imported: bool) -> Record {
@@ -97,4 +150,14 @@ pub fn names(folder: &Path) -> Vec<String> {
     names.retain(|name| name != "memory-backup.lock");
     names.sort();
     names
+}
+
+/// A file with the name of a temporary copy of `name`, older than any copy takes to write.
+pub fn old_neighbor(folder: &Path, name: &str) -> PathBuf {
+    let path = folder.join(format!("{name}.12-345.tmp"));
+    fs::write(&path, "mine").unwrap();
+    let old = std::time::SystemTime::now() - Duration::from_secs(7200);
+    let file = fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(old).unwrap();
+    path
 }

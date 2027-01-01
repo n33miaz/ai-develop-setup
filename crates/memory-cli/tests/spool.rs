@@ -507,3 +507,49 @@ fn a_refused_event_leaves_in_the_same_drain_as_an_invalid_one() {
     assert_eq!(lost(&fixture.folder(), Reason::SpoolUnreadable), 1);
     assert_eq!(bodies(&fixture, SENTINEL), 0);
 }
+
+/// As an event, the store would be removed.
+#[test]
+fn a_store_inside_the_folder_of_the_waiting_events_is_refused() {
+    let fixture = Fixture::empty();
+    let store = fixture
+        .home
+        .join(SPOOL)
+        .join("0123456789abcdef0123456789abcdef");
+    let path = path_line("path", &store);
+    fixture.set_policy(&format!("{ISOLATION}[store]\n{path}\n"));
+    for _ in 0..2 {
+        let outcome = fixture.hook(&prompt(FOLDER, SENTINEL));
+        assert_eq!(outcome, Outcome::Dropped(Reason::StoreFailed));
+    }
+    assert!(!fixture.home.join(SPOOL).exists());
+    assert!(fixture.vault.key.lock().unwrap().is_none());
+}
+
+/// The place is good when its path is looked at, and leads to the waiting events when it is opened.
+#[cfg(unix)]
+#[test]
+fn a_store_folder_that_becomes_the_one_of_the_waiting_events_is_refused() {
+    use ads_private_dir::ControlDir;
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::empty();
+    let (outside, link) = (fixture.root.join("outside"), fixture.root.join("link"));
+    fs::create_dir(&outside).unwrap();
+    for folder in [&outside, &fixture.home] {
+        ControlDir::open_user_owned(&folder.join(SPOOL), true).unwrap();
+    }
+    symlink(&outside, &link).unwrap();
+    let store = link.join(SPOOL).join("0123456789abcdef0123456789abcdef");
+    let path = path_line("path", &store);
+    fixture.set_policy(&format!("{ISOLATION}[store]\n{path}\n"));
+    let home = fixture.home.clone();
+    ads_private_dir::AFTER_REAL_PATH.with(|next| {
+        *next.borrow_mut() = Some(Box::new(move || {
+            fs::remove_file(&link).unwrap();
+            symlink(&home, &link).unwrap();
+        }));
+    });
+    let outcome = fixture.hook(&prompt(FOLDER, SENTINEL));
+    let expected = Outcome::Dropped(Reason::StoreFailed);
+    assert_eq!((outcome, fixture.spooled()), (expected, Vec::new()));
+}

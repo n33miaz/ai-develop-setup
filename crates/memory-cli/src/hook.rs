@@ -4,6 +4,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::ops::Deref;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -17,7 +18,9 @@ use ads_core::memory_layers::{
 };
 use ads_core::vault::{Secret, SecretName, Vault};
 use ads_memory::lock::{self, KEY_LOCK, patiently};
-use ads_memory::store::{MemoryError, Normalize, Record, Store, default_path};
+use ads_memory::store::{
+    MemoryError, Normalize, Record, STORE_FILE, Store, check_place, default_path,
+};
 use ads_private_dir::{ControlDir, is_held};
 use ads_storage::StorageError;
 use ads_storage::cipher::{CipherError, KeyId, KeyProvider, SecretKey};
@@ -36,7 +39,6 @@ const MAX_DISCARDED_BYTES: u64 = 256 << 20;
 pub const POLICY_FILE: &str = "memory-layers.toml";
 /// One little-endian 64-bit counter for each [`Reason`]. No content.
 const DROPS_FILE: &str = "memory-drops";
-const STORE_FILE: &str = "memory.db";
 /// Passes of the redaction and the cut until the text stays the same; two are usual.
 const MAX_PASSES: usize = 8;
 
@@ -164,7 +166,8 @@ fn judge(setup: &Setup<'_>, tool: &str, input: Result<Vec<u8>, Reason>) -> Outco
     };
     let policy = policy(&home, toml::Table::new());
     let result = policy.or(Err(Reason::PolicyInvalid)).and_then(|policy| {
-        let absent = || matches!(store_path(&policy, &home).try_exists(), Ok(false));
+        let path = || store_path(&policy, &home);
+        let absent = || path().is_ok_and(|path| matches!(path.try_exists(), Ok(false)));
         match recorder(&policy, None).or(Err(Reason::StoreFailed))? {
             Recorder::Off => Ok(Outcome::Ignored),
             Recorder::NeedsCode if absent() => Ok(Outcome::Ignored),
@@ -264,8 +267,9 @@ fn capture(
     let mut record = to_record(event, now)?;
     apply(&policy, &mut record)?;
 
-    let path = store_path(&policy, home);
+    let path = store_path(&policy, home).or(Err(Reason::StoreFailed))?;
     // Only a store that exists can have the code that the policy requires, so a new key is useless.
+    // The key stays locked to the end, so that no restore replaces it before the event is kept.
     let needs_code = policy.recovery_code() == RecoveryCode::Required;
     let key = if needs_code {
         MemoryKey::read(setup.vault, home)?.ok_or(NoKey::Missing)?
@@ -282,7 +286,7 @@ fn capture(
     } else {
         Store::open
     };
-    let opened = open(&path, Box::new(key.clone()), rule, busy_timeout)
+    let opened = open(&path, home, Box::new(key.clone()), rule, busy_timeout)
         .and_then(|store| Ok((recorder(&policy, Some(&store))?, store)));
     let opened = match opened {
         Err(MemoryError::NoStore) => return Ok(Outcome::Ignored),
@@ -314,9 +318,16 @@ fn capture(
     }
 }
 
-pub(crate) fn store_path(policy: &MemoryLayersPolicy, home: &ControlDir) -> PathBuf {
-    let own_path = policy.store_path().map(PathBuf::from);
-    own_path.unwrap_or_else(|| home.path().join(STORE_FILE))
+/// The place of the store: the usual one, or the one of the policy when a store may be there.
+pub(crate) fn store_path(
+    policy: &MemoryLayersPolicy,
+    home: &ControlDir,
+) -> Result<PathBuf, MemoryError> {
+    let Some(own_path) = policy.store_path().map(PathBuf::from) else {
+        return Ok(home.path().join(STORE_FILE));
+    };
+    check_place(&own_path, home)?;
+    Ok(own_path)
 }
 
 /// The rule of the policy as the store takes it.
@@ -431,6 +442,8 @@ pub(crate) enum NoKey {
     Vault,
     /// The vault has none, and a new one would not open what exists.
     Missing,
+    /// As `Missing`, for events that wait.
+    Waiting,
 }
 
 impl From<NoKey> for Reason {
@@ -452,48 +465,84 @@ impl NoKey {
 #[derive(Clone)]
 pub struct MemoryKey(Zeroizing<[u8; 32]>);
 
+/// The key of the vault with `KEY_LOCK`, shared since before it was read. Nobody replaces the key
+/// while this lives.
+pub(crate) struct LockedKey {
+    pub(crate) key: MemoryKey,
+    pub(crate) _lock: File,
+}
+
+impl Deref for LockedKey {
+    type Target = MemoryKey;
+
+    fn deref(&self) -> &MemoryKey {
+        &self.key
+    }
+}
+
 impl MemoryKey {
     pub fn new(key: [u8; 32]) -> Self {
         Self(Zeroizing::new(key))
     }
 
     /// Reads the key. It is created only while nothing that another key encrypted may exist.
-    pub(crate) fn load(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<Self, NoKey> {
+    pub(crate) fn load(
+        vault: &dyn Vault,
+        home: &ControlDir,
+        store: &Path,
+    ) -> Result<LockedKey, NoKey> {
         if let Some(key) = Self::read(vault, home)? {
             return Ok(key);
         }
         // Two first hooks at once, or one beside a restore, must not create two keys.
-        let _lock = lock::hold(home, KEY_LOCK).map_err(NoKey::of_lock)?;
-        if let Some(key) = Self::entry(vault)? {
-            return Ok(key);
+        match lock::hold(home, KEY_LOCK).map_err(NoKey::of_lock) {
+            Ok(_alone) => Self::create(vault, home, store)?,
+            // Another first hook may share the lock already, with the key that it made.
+            Err(NoKey::InUse) => {}
+            Err(error) => return Err(error),
+        }
+        Self::read(vault, home)?.ok_or(NoKey::InUse)
+    }
+
+    /// Puts a new key into the vault, unless it has one by now. The caller holds `KEY_LOCK` alone.
+    fn create(vault: &dyn Vault, home: &ControlDir, store: &Path) -> Result<(), NoKey> {
+        if Self::entry(vault)?.is_some() {
+            return Ok(());
         }
         let absent = |path: &Path| path.try_exists().is_ok_and(|exists| !exists);
         let default_store = home.path().join(STORE_FILE);
-        if !absent(store) || !absent(&default_store) || spool::may_have_events(home) {
+        if !absent(store) || !absent(&default_store) {
             return Err(NoKey::Missing);
         }
         let mut key = Zeroizing::new([0; 32]);
         getrandom::fill(&mut *key).map_err(|_| NoKey::Vault)?;
-        Secret::new(key.to_vec())
+        let key = Self(key);
+        if !spool::admits(home, &key) {
+            return Err(NoKey::Waiting);
+        }
+        Secret::new(key.0.to_vec())
             .and_then(|secret| vault.store(SecretName::MemoryKey, &secret))
-            .map_err(|_| NoKey::Vault)?;
-        Ok(Self(key))
+            .map_err(|_| NoKey::Vault)
     }
 
     /// Waits for a restore that may still take the key back.
-    fn read(vault: &dyn Vault, home: &ControlDir) -> Result<Option<Self>, NoKey> {
-        let _lock = lock::share(home, KEY_LOCK).map_err(NoKey::of_lock)?;
-        Self::entry(vault)
+    pub(crate) fn read(vault: &dyn Vault, home: &ControlDir) -> Result<Option<LockedKey>, NoKey> {
+        let lock = lock::share(home, KEY_LOCK).map_err(NoKey::of_lock)?;
+        let key = Self::entry(vault)?;
+        Ok(key.map(|key| LockedKey { key, _lock: lock }))
     }
 
     /// The caller holds `KEY_LOCK`.
-    pub(crate) fn entry(vault: &dyn Vault) -> Result<Option<Self>, NoKey> {
+    fn entry(vault: &dyn Vault) -> Result<Option<Self>, NoKey> {
         let secret = vault.read(SecretName::MemoryKey);
         let Some(secret) = secret.map_err(|_| NoKey::Vault)? else {
             return Ok(None);
         };
-        let key = <[u8; 32]>::try_from(secret.expose()).map_err(|_| NoKey::Vault)?;
-        Ok(Some(Self::new(key)))
+        Self::of(&secret).map(Some).ok_or(NoKey::Vault)
+    }
+
+    pub(crate) fn of(secret: &Secret) -> Option<Self> {
+        secret.expose().try_into().ok().map(Self::new)
     }
 }
 

@@ -149,7 +149,14 @@ impl Fixture {
                 .into(),
         );
         let wait = Duration::from_secs(5);
-        Store::open(&self.database(), Box::new(key), normalize, wait).unwrap()
+        Store::open(
+            &self.database(),
+            &self.folder(),
+            Box::new(key),
+            normalize,
+            wait,
+        )
+        .unwrap()
     }
 
     pub fn stored(&self) -> Vec<Record> {

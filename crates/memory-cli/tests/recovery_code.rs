@@ -390,3 +390,17 @@ fn a_line_of_the_limit_is_read_with_both_endings() {
         assert_eq!((code, asked), (DONE, 2), "{ending:?}");
     }
 }
+
+#[test]
+fn a_new_key_is_not_made_while_events_of_another_wait() {
+    let fixture = new_fixture();
+    let spool = fixture.home.join(ads_memory_cli::spool::FOLDER);
+    let spool = ads_private_dir::ControlDir::open_user_owned(&spool, true).unwrap();
+    spool.publish(&"a".repeat(32), b"of a lost key").unwrap();
+    let (answer, shown, _) = talk(&fixture, &fixture.vault, |_, _| unreachable!());
+    let refused = answer.unwrap_err();
+    assert_eq!((refused.code, &shown[..]), (FAILED, ""));
+    assert!(refused.text.contains("memory-spool"), "{}", refused.text);
+    assert!(fixture.vault.key.lock().unwrap().is_none());
+    assert!(!fixture.database().exists() && fixture.spooled().len() == 1);
+}

@@ -1,9 +1,11 @@
 //! Exporting records for the owner, to a file of JSON lines that is **not encrypted**.
 
-use crate::store::{Filter, MemoryError, ProjectKey, Record, Store, file_error};
+use crate::store::{
+    Filter, MemoryError, ProjectKey, Record, Store, file_error, is_reserved, journal_of, location,
+};
 use ads_core::memory_layers::{CaptureEvent, MemoryLayersPolicy};
 use ads_private_dir::{
-    ControlDir, Identity, LeftName, is_network_path, is_plain_name, lacks_hard_links, left_name,
+    ControlDir, LeftName, is_network_path, is_plain_name, lacks_hard_links, left_name,
 };
 use ads_storage::{StorageError, cipher::CipherError};
 use rusqlite::Row;
@@ -405,14 +407,6 @@ fn project_of(row: &Row<'_>) -> Result<Option<[u8; 32]>, MemoryError> {
         .map_err(|_| StorageError::Tampered.into())
 }
 
-/// The name of the database whose journal would have this name.
-fn journal_of(name: &str) -> Option<&str> {
-    let (file, suffix) = name.rsplit_once('-')?;
-    let mut journals = ["journal", "wal", "shm"].iter();
-    let named = journals.any(|known| suffix.eq_ignore_ascii_case(known));
-    (named && !file.is_empty()).then_some(file)
-}
-
 /// Holds the folder of `target` and gives the name of the file in it, after the checks the store
 /// makes for its own. Refuses a folder that the policy excludes, by its given path or by its real
 /// one. The real one is that of the folder already held, so a link that changes meanwhile does not
@@ -423,27 +417,9 @@ fn hold_folder<'a>(
     target: &'a Path,
     reserved: Option<&ControlDir>,
 ) -> Result<(ControlDir, &'a str), ExportError> {
-    let name = target.file_name().and_then(|name| name.to_str());
-    // A colon would name a stream of another file on Windows.
-    let name = name.filter(|name| !name.contains(':'));
-    // `file_name` drops a final separator or `.`, and with either the target names a folder.
-    let given = target.as_os_str().as_encoded_bytes();
-    let name = name.filter(|name| given.ends_with(name.as_bytes()));
-    let folder = target.parent().filter(|_| target.is_absolute());
-    let (Some(name), Some(folder)) = (name, folder) else {
-        return Err(MemoryError::InvalidPath.into());
-    };
-    #[cfg(windows)]
-    ads_private_dir::check_child_name(name).map_err(|_| MemoryError::InvalidPath)?;
-    let given = folder.to_string_lossy();
-    if given.replace('\\', "/").starts_with("//") || is_network_path(target) {
-        return Err(MemoryError::NetworkPath.into());
-    }
-    if policy.in_work_folder(&given) {
+    let (folder, name) = location(target)?;
+    if policy.in_work_folder(&folder.to_string_lossy()) {
         return Err(ExportError::TargetExcluded);
-    }
-    if !Identity::current()?.creates_as_user() {
-        return Err(MemoryError::ElevatedSession.into());
     }
     let held = ControlDir::open_user_owned(folder, false)?;
     let real = held.real_path()?;
@@ -454,13 +430,13 @@ fn hold_folder<'a>(
         return Err(ExportError::TargetExcluded);
     }
     if let Some(reserved) = reserved
-        && real.starts_with(reserved.real_path()?)
+        && is_reserved(&real, reserved)?
     {
         return Err(ExportError::TargetReserved);
     }
     // A store does not open beside a journal that is not its own. The held folder tells whether the
     // file of that journal is there, so no path to the store is resolved again.
-    if let Some(file) = journal_of(name)
+    if let Some(file) = journal_of(name).filter(|file| !file.is_empty())
         && has_file(&held, file)?
     {
         return Err(MemoryError::InvalidPath.into());
