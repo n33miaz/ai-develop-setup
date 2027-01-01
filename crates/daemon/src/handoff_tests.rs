@@ -561,3 +561,101 @@ fn an_opening_compares_creation_instants_not_their_spelling() {
         }
     }
 }
+
+#[test]
+fn a_prompt_with_an_earlier_wording_still_opens_the_session() {
+    let record = record();
+    for text in [
+        "Read the product handoff document `state-1` first.",
+        "You are continuing work as session \"lineage-1 n2\". Before anything else, read the \
+         handoff document `state-1` kept by the product, then confirm the open work.",
+    ] {
+        let fixture = Fixture::new();
+        let mut storage = fixture.open();
+        let mut chain = Vec::new();
+        persist_handoff(
+            &mut chain,
+            record.clone(),
+            &document("state-1"),
+            &OpeningPrompt(text.into()),
+            &mut storage,
+            |chain, record| {
+                chain.push(record);
+                Ok::<_, ()>(())
+            },
+        )
+        .unwrap();
+
+        let opening = read_opening(&chain, &record.target_session_id, &user(), &storage)
+            .unwrap()
+            .unwrap();
+        assert_eq!(opening.prompt.0, text);
+    }
+}
+
+#[test]
+fn an_earlier_wording_must_quote_only_the_recorded_document() {
+    let record = record();
+    for text in [
+        "Read the product handoff document `state-10` first.",
+        "Read the product handoff document state-1 first.",
+        "Read the product handoff document `state-1 first.",
+        "Session \"`state-1`\". Read the product handoff document `state-2` first.",
+        "Session \"`state-1\". Read the product handoff document `state-2` first.",
+        "Read the product handoff document `state-1` first, then `state-2`.",
+    ] {
+        let fixture = Fixture::new();
+        let mut storage = fixture.open();
+        store(&mut storage, &record, text, record.created_at.as_str());
+        let session = &record.target_session_id;
+        assert!(
+            matches!(
+                read_opening(std::slice::from_ref(&record), session, &user(), &storage),
+                Err(OpeningError::InvalidArtifacts)
+            ),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_session_name_with_backticks_does_not_hide_the_instruction() {
+    let record = record();
+    let text = prompt("state-1")
+        .0
+        .replacen("session \"", "session \"`draft` ", 1);
+    let fixture = Fixture::new();
+    let mut storage = fixture.open();
+    store(&mut storage, &record, &text, record.created_at.as_str());
+    let opening = read_opening(
+        std::slice::from_ref(&record),
+        &record.target_session_id,
+        &user(),
+        &storage,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(opening.prompt.0, text);
+}
+
+#[test]
+fn an_invalid_chain_of_another_user_is_an_unknown_session() {
+    let fixture = Fixture::new();
+    let storage = fixture.open();
+    let other = CommonIdV1::new("user-2").unwrap();
+    let mut repeated = second_record();
+    repeated.id = record().id;
+    for chain in [vec![second_record()], vec![record(), repeated]] {
+        for session in ["source-1", "target-1", "target-2", "elsewhere"] {
+            let session = CommonIdV1::new(session).unwrap();
+            assert!(matches!(
+                read_opening(&chain, &session, &other, &storage),
+                Err(OpeningError::UnknownSession)
+            ));
+            assert!(matches!(
+                read_opening(&chain, &session, &user(), &storage),
+                Err(OpeningError::Chain(_))
+            ));
+        }
+    }
+}

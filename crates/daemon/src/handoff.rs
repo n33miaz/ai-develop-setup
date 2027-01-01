@@ -72,9 +72,14 @@ pub fn persist_handoff<E>(
     Ok(())
 }
 
-/// Citing the ID anywhere is not enough: the instruction itself must name the document.
+/// Citing the ID anywhere is not enough: the instruction itself must name the document. Stored
+/// prompts outlive the current wording, so another one passes when the ID is all it quotes.
 fn names_document(prompt: &str, document_id: &CommonIdV1) -> bool {
+    let mut parts = prompt.split('`');
+    let quoted = parts.nth(1);
+    let only_quote = parts.next().is_some() && parts.next().is_none();
     prompt.ends_with(&opening_instruction(document_id))
+        || (only_quote && quoted == Some(document_id.as_str()))
 }
 
 /// What a session created by a handoff starts from. It has no `Debug`, so its text stays out of
@@ -130,12 +135,18 @@ pub fn read_opening(
     user_id: &CommonIdV1,
     storage: &PersistentEventLog,
 ) -> Result<Option<SessionOpening>, OpeningError> {
-    let position = session_position(chain, session_id).map_err(OpeningError::Chain)?;
-    // A valid chain has a single user, so the first record answers for all of them.
+    // The first record sets the user of the chain. Checked before the chain is validated, so its
+    // defects are not reported to anyone else.
     let foreign = chain
         .first()
         .is_some_and(|record| &record.consent.user_id != user_id);
-    if position.is_none() || foreign {
+    if foreign {
+        return Err(OpeningError::UnknownSession);
+    }
+    if session_position(chain, session_id)
+        .map_err(OpeningError::Chain)?
+        .is_none()
+    {
         return Err(OpeningError::UnknownSession);
     }
     let Some(record) = chain
